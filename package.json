@@ -1,0 +1,25 @@
+{
+  "name": "spotify-accelerator",
+  "version": "1.0.0",
+  "description": "Spotify Accelerator Platform for Juke The Movement — pre-save, auto-save, popularity monitoring, and stream dashboard",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "migrate": "node db.js migrate",
+    "cron:daily": "node jobs/daily.js",
+    "deploy": "pm2 start ecosystem.config.js --env production"
+  },
+  "dependencies": {
+    "express": "^4.21.0",
+    "better-sqlite3": "^11.3.0",
+    "axios": "^1.7.7",
+    "dotenv": "^16.4.5",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "node-cron": "^3.0.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

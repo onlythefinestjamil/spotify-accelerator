@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Juke The Movement — Spotify Pre-Save</title>
+  <meta name="description" content="Follow Juke The Movement on Spotify and get every new release auto-saved to your library — forever.">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="hero">
+    <div class="hero-bg"></div>
+    <nav class="nav">
+      <div class="nav-logo">JUKE<span>THE MOVEMENT</span></div>
+      <a href="/dashboard" class="nav-link">Dashboard</a>
+    </nav>
+
+    <div class="hero-content">
+      <div class="badge">Spotify Accelerator</div>
+      <h1 class="hero-title">Follow Once.<br><span class="gradient">Save Forever.</span></h1>
+      <p class="hero-subtitle">
+        Every track, every release, every drop — automatically saved to your Spotify library the moment it goes live. No missing releases. No reminders. Just the music.
+      </p>
+
+      <div class="hero-actions">
+        <a href="/auth/spotify" class="btn-primary btn-large" id="presave-btn">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.26.37-.72.49-1.09.26-2.99-1.82-6.74-2.22-11.16-1.22-.43.12-.84-.18-.95-.61-.12-.43.18-.84.61-.95 4.85-1.09 9.01-.62 12.32 1.42.37.18.43.72.27 1.1zm1.47-3.28c-.32.43-.89.61-1.36.28-3.42-2.1-8.63-2.7-12.65-1.48-.53.15-1.09-.18-1.24-.71-.15-.53.18-1.09.71-1.24 4.63-1.4 10.36-.72 14.28 1.7.43.27.61.97.26 1.45zm.13-3.41C15.12 8.95 8.96 8.72 5.1 9.93c-.63.19-1.27-.18-1.46-.81-.19-.63.18-1.27.81-1.46 4.46-1.36 11.24-1.09 15.62 1.59.56.33.74 1.09.41 1.65-.33.56-1.09.74-1.65.41z"/>
+          </svg>
+          Follow + Pre-Save on Spotify
+        </a>
+        <p class="hero-note">Authorize once. We'll follow Juke The Movement and save every current + future track to your library.</p>
+      </div>
+
+      <!-- Error display -->
+      <div id="auth-error" class="auth-error" style="display:none;"></div>
+    </div>
+  </div>
+
+  <!-- Track preview section -->
+  <section class="tracks-section">
+    <h2 class="section-title">The Catalogue</h2>
+    <p class="section-desc">Every track below will be instantly saved to your library when you authorize.</p>
+    <div id="tracks-loading" class="tracks-loading">Loading tracks...</div>
+    <div id="tracks-grid" class="tracks-grid" style="display:none;"></div>
+  </section>
+
+  <!-- Funnel CTAs -->
+  <section class="funnel">
+    <h2 class="section-title">The Movement</h2>
+    <div class="funnel-grid">
+      <a href="https://jukethemovement.com" class="funnel-card" target="_blank" rel="noopener">
+        <div class="funnel-icon">🌐</div>
+        <h3>Official Website</h3>
+        <p>jukethemovement.com</p>
+      </a>
+      <a href="https://apps.apple.com/us/app/juke-the-movement/id6741298697" class="funnel-card" target="_blank" rel="noopener">
+        <div class="funnel-icon"></div>
+        <h3>Download the App</h3>
+        <p>iOS + Android</p>
+      </a>
+      <a href="https://jukethemovement.com" class="funnel-card" target="_blank" rel="noopener">
+        <div class="funnel-icon">💎</div>
+        <h3>Join Membership</h3>
+        <p>From Free to Elite $100/mo</p>
+      </a>
+      <a href="https://shoponlythefinest.com" class="funnel-card" target="_blank" rel="noopener">
+        <div class="funnel-icon">🛍️</div>
+        <h3>Shop Only The Finest</h3>
+        <p>shoponlythefinest.com</p>
+      </a>
+    </div>
+
+    <div class="social-row">
+      <a href="https://www.instagram.com/jukethemovement" target="_blank" rel="noopener" class="social-link">Instagram</a>
+      <a href="https://www.tiktok.com/@jukethemovement" target="_blank" rel="noopener" class="social-link">TikTok</a>
+      <a href="https://www.youtube.com/@jukethemovement" target="_blank" rel="noopener" class="social-link">YouTube</a>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <p>Juke The Movement × Spotify Accelerator</p>
+    <p class="footer-small">Authorized under Spotify's Developer Terms of Service. No fake streams, no bots.</p>
+  </footer>
+
+  <script>
+    // Show auth error if present in URL
+    const urlParams = new URLSearchParams(window.location.search);
+    const authError = urlParams.get('auth_error');
+    if (authError) {
+      const el = document.getElementById('auth-error');
+      el.textContent = 'Authorization failed: ' + decodeURIComponent(authError) + '. Please try again.';
+      el.style.display = 'block';
+    }
+
+    // Fetch and display tracks
+    async function loadTracks() {
+      try {
+        const resp = await fetch('/api/tracks');
+        const data = await resp.json();
+        const tracks = data.tracks || [];
+
+        if (tracks.length === 0) {
+          document.getElementById('tracks-loading').textContent = 'Tracks will appear here once the first fan authorizes.';
+          return;
+        }
+
+        document.getElementById('tracks-loading').style.display = 'none';
+        const grid = document.getElementById('tracks-grid');
+        grid.style.display = 'grid';
+
+        for (const t of tracks.slice(0, 12)) {
+          const card = document.createElement('div');
+          card.className = 'track-card';
+          card.innerHTML = `
+            <div class="track-name">${escapeHtml(t.track_name)}</div>
+            <div class="track-meta">
+              <span>Popularity: ${t.popularity || 0}/100</span>
+              <span>${t.release_date || ''}</span>
+            </div>
+          `;
+          grid.appendChild(card);
+        }
+      } catch (e) {
+        document.getElementById('tracks-loading').textContent = 'Connect Spotify to see the full catalogue.';
+      }
+    }
+
+    function escapeHtml(s) {
+      const div = document.createElement('div');
+      div.textContent = s || '';
+      return div.innerHTML;
+    }
+
+    loadTracks();
+  </script>
+</body>
+</html>
