@@ -12,7 +12,7 @@ npm run backup
 node scripts/backup-sqlite.js /secure/backups/accelerator.db
 ```
 
-The default destination is `data/backups/accelerator-<timestamp>.db` next to the live file. The script refuses to write on top of the live database. It uses SQLite's online backup API, so a running server can keep the file open.
+The default destination is `data/backups/accelerator-<timestamp>.db` next to the live file. The script refuses to write on top of the live database. It uses SQLite's online backup API, so a running server can keep the file open. It refuses a destination that is not a regular file, including a fifo or a path under `/proc`, `/dev`, or `/sys`, because opening one of those can block. The copy stops if it runs longer than `BACKUP_TIMEOUT_MS` (default 120000). Migrations and key rotation use this copy, then check `PRAGMA integrity_check` and the row count of every table before they change the live file.
 
 ## Afterward
 
