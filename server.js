@@ -36,6 +36,7 @@ const pages = require('./pages');
 const { securityHeaders } = require('./security-headers');
 const { oauthLimiter, deleteLimiter, publicApiLimiter, resetRateLimits } = require('./rate-limit');
 const { startCronJobs } = require('./jobs/cron');
+const { closeHttpServer } = require('./http-close');
 
 const app = express();
 const PORT = boot.port;
@@ -518,10 +519,8 @@ async function shutdown(signal = 'shutdown') {
   if (httpServer) {
     const server = httpServer;
     httpServer = null;
-    await new Promise((resolve) => {
-      server.close(() => resolve());
-      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
-    });
+    const drainMs = Number(process.env.SHUTDOWN_DRAIN_MS ?? 10000);
+    await closeHttpServer(server, Number.isFinite(drainMs) && drainMs >= 0 ? drainMs : 10000);
   }
   try {
     db.db.close();

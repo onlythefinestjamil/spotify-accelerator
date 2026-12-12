@@ -1,10 +1,12 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
+const { closeHttpServer } = require('../http-close');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -18,7 +20,60 @@ function freePort() {
   });
 }
 
+function listen(server) {
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+  });
+}
+
 describe('shutdown', () => {
+  it('lets an in-flight response finish before the drain timeout', async () => {
+    let markOpen;
+    const opened = new Promise((resolve) => {
+      markOpen = resolve;
+    });
+    const server = http.createServer((_req, res) => {
+      markOpen();
+      setTimeout(() => res.end('finished'), 80);
+    });
+    const port = await listen(server);
+    const body = new Promise((resolve, reject) => {
+      http.get({ hostname: '127.0.0.1', port, path: '/', agent: false }, (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      }).on('error', reject);
+    });
+    await opened;
+    const started = Date.now();
+    await closeHttpServer(server, 2000);
+    assert.equal(await body, 'finished');
+    assert.ok(Date.now() - started < 1000);
+  });
+
+  it('force-closes a request that is still open when the drain timeout ends', async () => {
+    let markOpen;
+    const opened = new Promise((resolve) => {
+      markOpen = resolve;
+    });
+    const server = http.createServer(() => {
+      markOpen();
+    });
+    const port = await listen(server);
+    const outcome = new Promise((resolve) => {
+      const req = http.get(`http://127.0.0.1:${port}/`);
+      req.on('error', () => resolve('error'));
+      req.on('close', () => resolve('close'));
+    });
+    await opened;
+    const started = Date.now();
+    await closeHttpServer(server, 200);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 150, `closed too early (${elapsed}ms)`);
+    assert.ok(elapsed < 1000, `closed too late (${elapsed}ms)`);
+    await outcome;
+  });
+
   it('closes the HTTP server, stops cron, and exits on SIGTERM', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'accel-shutdown-'));
     const port = await freePort();
