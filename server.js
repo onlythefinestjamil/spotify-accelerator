@@ -495,7 +495,13 @@ app.get('/api/alerts', requireDashboard, (req, res) => {
 });
 
 app.get('/health', limitPublicApi, (req, res) => {
-  res.json({ status: 'ok', artist: ARTIST_NAME, env: NODE_ENV });
+  try {
+    db.db.prepare('SELECT 1 AS ok').get();
+  } catch (err) {
+    logger.error('health check failed', logger.errorFields(err));
+    return res.status(503).json({ status: 'error' });
+  }
+  return res.json({ status: 'ok', artist: ARTIST_NAME, env: NODE_ENV });
 });
 
 function installShutdownHooks() {

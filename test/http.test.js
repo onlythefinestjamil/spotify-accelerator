@@ -138,6 +138,22 @@ describe('http', { concurrency: false }, () => {
     assert.equal(alerts.status, 401);
   });
 
+  it('reports a database health failure without the cause', async () => {
+    const original = db.db.prepare;
+    db.db.prepare = () => {
+      throw new Error('secret database path /tmp/health-leak');
+    };
+    try {
+      const res = await request('GET', '/health');
+      assert.equal(res.status, 503);
+      assert.equal(JSON.parse(res.body).status, 'error');
+      assert.equal(res.body.includes('/tmp/health-leak'), false);
+      assert.equal(res.body.includes('secret database path'), false);
+    } finally {
+      db.db.prepare = original;
+    }
+  });
+
   it('does not leak internal error text', async () => {
     const original = db.getDashboardStats;
     db.getDashboardStats = () => {
