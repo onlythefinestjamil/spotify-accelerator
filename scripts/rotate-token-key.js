@@ -5,10 +5,16 @@
  * Does not print token values.
  *
  *   OLD_TOKEN_ENCRYPTION_KEY=... TOKEN_ENCRYPTION_KEY=... node scripts/rotate-token-key.js
+ *   node scripts/rotate-token-key.js --allow-skips
+ *   node scripts/rotate-token-key.js --force
  *
- * Stop the server first. See docs/ops.md.
+ * Stop the server first. The script copies the database and checks that copy
+ * before rewriting. A skipped row rolls the rewrite back and exits non-zero
+ * unless --allow-skips is set. See docs/ops.md.
  */
 const crypto = require('crypto');
+const { openAfterBackup } = require('./legacy-schema');
+const { parseFlags } = require('./db-lock');
 
 function assertKey(name, value) {
   if (!/^[0-9a-fA-F]{64}$/.test(value || '')) {
@@ -44,38 +50,63 @@ function decryptWith(keyHex, encryptedString) {
   }
 }
 
-function rotateTokens(db, oldKey, newKey) {
+function rotateTokens(db, oldKey, newKey, options = {}) {
+  const allowSkips = options.allowSkips === true;
   const rows = db.prepare('SELECT id, refresh_token_enc FROM users').all();
   const update = db.prepare('UPDATE users SET refresh_token_enc = ? WHERE id = ?');
   let rotated = 0;
-  let skipped = 0;
+  let empty = 0;
+  let unreadable = 0;
+  let applied;
   const run = db.transaction(() => {
+    rotated = 0;
+    empty = 0;
+    unreadable = 0;
     for (const row of rows) {
-      if (!row.refresh_token_enc) {
-        skipped += 1;
+      if (row.refresh_token_enc == null || row.refresh_token_enc === '') {
+        empty += 1;
         continue;
       }
       const plain = decryptWith(oldKey, row.refresh_token_enc);
       if (!plain) {
-        skipped += 1;
+        unreadable += 1;
         continue;
       }
       update.run(encryptWith(newKey, plain), row.id);
       rotated += 1;
     }
+    if (empty + unreadable > 0 && !allowSkips) {
+      const skippedRows = new Error('skipped');
+      skippedRows.code = 'ROTATE_SKIPPED';
+      throw skippedRows;
+    }
   });
-  run();
-  return { rotated, skipped };
+  try {
+    run();
+    applied = true;
+  } catch (err) {
+    if (err.code !== 'ROTATE_SKIPPED') throw err;
+    applied = false;
+  }
+  return {
+    rotated,
+    skipped: empty + unreadable,
+    empty,
+    unreadable,
+    applied,
+  };
 }
 
-function main(env = process.env) {
+async function main(env = process.env, argv = []) {
   let oldKey;
   let newKey;
+  let flags;
   try {
     oldKey = String(env.OLD_TOKEN_ENCRYPTION_KEY || '').trim();
     newKey = String(env.TOKEN_ENCRYPTION_KEY || '').trim();
     assertKey('OLD_TOKEN_ENCRYPTION_KEY', oldKey);
     assertKey('TOKEN_ENCRYPTION_KEY', newKey);
+    flags = parseFlags(argv);
   } catch (err) {
     console.error(err.message);
     return 1;
@@ -84,26 +115,37 @@ function main(env = process.env) {
     console.error('The new key matches the old key. Nothing was changed.');
     return 1;
   }
-  const Database = require('better-sqlite3');
-  const source = env.DB_PATH || './data/accelerator.db';
-  let db;
+  let opened;
   try {
-    db = new Database(source, { fileMustExist: true });
-  } catch {
-    console.error('Database file was not found. Set DB_PATH. Nothing was changed.');
+    opened = await openAfterBackup(env, argv);
+  } catch (err) {
+    console.error(err.message);
+    console.error('Nothing was rotated.');
     return 1;
   }
   try {
-    const result = rotateTokens(db, oldKey, newKey);
-    console.log(`Rotated ${result.rotated} refresh token(s). Skipped ${result.skipped}. Token values were not printed.`);
+    const result = rotateTokens(opened.database, oldKey, newKey, flags);
+    console.log(`Backup written to ${opened.backupPath}`);
+    if (!result.applied) {
+      console.error(`No tokens were rewritten. Skipped ${result.skipped} (${result.unreadable} unreadable, ${result.empty} empty). The rewrite was rolled back. Pass --allow-skips to rewrite the rows that can be read and leave the rest.`);
+      return 1;
+    }
+    console.log(`Rotated ${result.rotated} refresh token(s). Skipped ${result.skipped} (${result.unreadable} unreadable, ${result.empty} empty). Token values were not printed.`);
+    if (result.skipped > 0) {
+      console.log('Skipped rows were left unchanged because --allow-skips was set.');
+    }
     return 0;
+  } catch (err) {
+    console.error(err.message);
+    console.error('Nothing further was rotated.');
+    return 1;
   } finally {
-    db.close();
+    opened.database.close();
   }
 }
 
 if (require.main === module) {
-  process.exit(main());
+  main(process.env, process.argv).then((code) => process.exit(code));
 }
 
 module.exports = { encryptWith, decryptWith, rotateTokens, main };
