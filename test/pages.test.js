@@ -69,7 +69,8 @@ describe('pages', () => {
   it('styles focus, contrast, and small screens', () => {
     const css = fs.readFileSync(path.join(__dirname, '../public/css/style.css'), 'utf8');
     assert.match(css, /--text-dim2:\s*#8a8a8a/);
-    assert.match(css, /:focus-visible/);
+    assert.match(css, /button:focus-visible/);
+    assert.match(css, /\.section-desc a/);
     assert.match(css, /prefers-reduced-motion/);
     assert.match(css, /\.skip-link/);
     assert.match(css, /max-width:\s*640px/);

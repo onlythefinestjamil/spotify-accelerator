@@ -39,7 +39,10 @@
   top: 1rem;
 }
 
-:focus-visible {
+:focus-visible,
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
   outline: 3px solid #fff;
   outline-offset: 3px;
 }
@@ -205,7 +208,7 @@ body {
   padding: 1rem 2rem;
   border-radius: 100px;
   text-decoration: none;
-  transition: all 0.25s;
+  transition: background-color 0.25s, color 0.25s, border-color 0.25s, transform 0.25s, box-shadow 0.25s;
   border: none;
   cursor: pointer;
 }
@@ -282,7 +285,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 1.25rem;
-  transition: all 0.25s;
+  transition: background-color 0.25s, color 0.25s, border-color 0.25s, transform 0.25s, box-shadow 0.25s;
 }
 
 .track-card:hover {
@@ -326,7 +329,7 @@ body {
   padding: 2rem 1.5rem;
   text-decoration: none;
   color: var(--text);
-  transition: all 0.25s;
+  transition: background-color 0.25s, color 0.25s, border-color 0.25s, transform 0.25s, box-shadow 0.25s;
 }
 
 .funnel-card:hover {
@@ -366,7 +369,7 @@ body {
   padding: 0.5rem 1.25rem;
   border: 1px solid var(--border);
   border-radius: 100px;
-  transition: all 0.25s;
+  transition: background-color 0.25s, color 0.25s, border-color 0.25s, transform 0.25s, box-shadow 0.25s;
 }
 
 .social-link:hover {
@@ -389,8 +392,14 @@ body {
 
 .footer a,
 .hero-subtitle a,
-.hero-note a {
+.hero-note a,
+.section-desc a {
   color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+
+.section-desc a {
+  text-decoration: underline;
 }
 
 .result-ok { color: var(--accent); }
