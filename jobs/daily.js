@@ -18,6 +18,8 @@ async function main() {
   // Loaded after validation so a missing key is reported with the other
   // configuration errors, before SQLite opens.
   const { runAutoSave } = require('./auto-save');
+  const { pruneSaveEventsIfConfigured } = require('../retention');
+  const db = require('../db');
 
   logger.info('daily job starting');
   try {
@@ -25,6 +27,12 @@ async function main() {
     logger.info('daily auto-save result', saveResult);
   } catch (err) {
     logger.error('daily auto-save failed', logger.errorFields(err));
+  }
+  try {
+    const removed = pruneSaveEventsIfConfigured(db.db);
+    logger.info('daily save-event prune result', { removed });
+  } catch (err) {
+    logger.error('daily save-event prune failed', logger.errorFields(err));
   }
   logger.info('daily job complete');
   return 0;

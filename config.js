@@ -91,6 +91,7 @@ function validateConfig(env = process.env) {
   optionalInt('PUBLIC_API_RATE_LIMIT_WINDOW_MS', 1000, 24 * 60 * 60 * 1000);
   optionalInt('CRON_STARTUP_DELAY_MS', 0, 600000);
   optionalInt('SHUTDOWN_DRAIN_MS', 0, 120000);
+  optionalInt('SAVE_EVENT_RETENTION_DAYS', 0, 3650);
 
   const market = String(env.SPOTIFY_MARKET || '').trim();
   if (market && !/^[A-Za-z]{2}$/.test(market)) {

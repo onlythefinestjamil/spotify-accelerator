@@ -231,7 +231,17 @@ function privacyContactHtml() {
   return `<strong>TODO for Jamil:</strong> replace this placeholder with the real privacy contact. Until that address is set, the placeholder is <a href="mailto:privacy-todo@example.com">privacy-todo@example.com</a>.`;
 }
 
+function saveEventRetentionDays() {
+  const raw = String(process.env.SAVE_EVENT_RETENTION_DAYS || '').trim();
+  if (!raw || raw === '0' || !/^\d+$/.test(raw)) return 0;
+  return Number(raw);
+}
+
 function renderPrivacy() {
+  const days = saveEventRetentionDays();
+  const retention = days
+    ? `We keep your Spotify user id, display name, and refresh token until you delete them. Save history older than ${days} days is removed on the daily job. That cleanup does not delete your connection or your refresh token. Catalogue rows for the artist's public tracks can remain, because they are not your account. Deleting your account removes the rest of your save history immediately.`
+    : 'We keep the Spotify user id, display name, refresh token, and save history until you delete them. Save history is not removed on a timer unless the operator sets SAVE_EVENT_RETENTION_DAYS. Catalogue rows for the artist\'s public tracks can remain, because they are not your account. Deletion removes your save history with your account.';
   return layout('Privacy — Juke The Movement', `
   <div class="hero">
     <div class="hero-bg"></div>
@@ -246,7 +256,7 @@ function renderPrivacy() {
       <p class="section-desc">We use the refresh token to follow the artist, save the current catalogue when you authorize, and save later releases until you delete the connection. Spotify receives the authorization because you approve it on Spotify's site. We do not sell this data and we do not give it to advertisers.</p>
 
       <h2 class="section-title">Retention</h2>
-      <p class="section-desc">We keep the Spotify user id, display name, refresh token, and save history until you delete them. Catalogue rows for the artist's public tracks can remain, because they are not your account. Deletion removes your save history with your account. Server logs are for fixing failed saves. They can include a Spotify user id. They do not include refresh tokens, access tokens, the dashboard token, or the encryption key. This policy does not set a separate retention period for whatever log files the host already keeps.</p>
+      <p class="section-desc">${retention} Server logs are for fixing failed saves. They can include a Spotify user id. They do not include refresh tokens, access tokens, the dashboard token, or the encryption key. This policy does not set a separate retention period for whatever log files the host already keeps.</p>
 
       <h2 class="section-title">Deletion</h2>
       <p class="section-desc"><a href="/account">Delete your stored Spotify connection</a>. That removes the Spotify user id, display name, encrypted refresh token, session, and save history from this server, and it stops future auto-saves. If you are not signed in, that page sends you through Spotify only to prove which account to delete. That sign-in does not follow or save tracks. Tracks already added to your Spotify library remain until you remove them in Spotify.</p>

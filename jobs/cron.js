@@ -7,6 +7,21 @@
 const cron = require('node-cron');
 const logger = require('../logger');
 const { runAutoSave } = require('./auto-save');
+const { pruneSaveEventsIfConfigured } = require('../retention');
+const db = require('../db');
+
+async function runScheduled() {
+  try {
+    await runAutoSave();
+  } catch (err) {
+    logger.error('cron auto-save failed', logger.errorFields(err));
+  }
+  try {
+    pruneSaveEventsIfConfigured(db.db);
+  } catch (err) {
+    logger.error('cron save-event prune failed', logger.errorFields(err));
+  }
+}
 
 function startCronJobs() {
   const timezone = process.env.CRON_TIMEZONE || 'America/New_York';
@@ -15,20 +30,12 @@ function startCronJobs() {
 
   tasks.push(cron.schedule('0 9 * * *', async () => {
     logger.info('cron running auto-save');
-    try {
-      await runAutoSave();
-    } catch (err) {
-      logger.error('cron auto-save failed', logger.errorFields(err));
-    }
+    await runScheduled();
   }, options));
 
   const delay = Number(process.env.CRON_STARTUP_DELAY_MS ?? 5000);
-  const startupTimer = setTimeout(async () => {
-    try {
-      await runAutoSave();
-    } catch (err) {
-      logger.error('cron startup run failed', logger.errorFields(err));
-    }
+  const startupTimer = setTimeout(() => {
+    runScheduled();
   }, Number.isFinite(delay) && delay >= 0 ? delay : 5000);
 
   logger.info('cron scheduled', { timezone });

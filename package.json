@@ -9,6 +9,7 @@
     "migrate": "node db.js migrate",
     "migrate:drop-popularity": "node scripts/migrate-drop-popularity.js",
     "migrate:clear-profile": "node scripts/migrate-clear-profile.js",
+    "prune:save-events": "node scripts/prune-save-events.js",
     "cron:daily": "node jobs/daily.js",
     "deploy": "pm2 start ecosystem.config.js --env production",
     "test": "node --test",

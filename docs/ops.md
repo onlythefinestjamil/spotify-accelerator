@@ -46,6 +46,10 @@ Backups are manual. See [backup.md](backup.md).
 3. Start the server with the same `TOKEN_ENCRYPTION_KEY` that was in use when the backup was made. A different key cannot read the tokens in that file.
 4. Open `/health`. `status` is `ok` when SQLite can be read. A failure is `status: error` and does not include the path or the exception text.
 
+## Save history
+
+`SAVE_EVENT_RETENTION_DAYS` is unset by default, so save events stay until the fan deletes the account. Set it to a number of days to remove older `save_events` rows on the daily job, or run `npm run prune:save-events` once. That does not delete fans or refresh tokens. The privacy page says which of the two is in effect. Stop the server before a one-off prune if you want no other job writing the file at the same time.
+
 ## Spotify is down
 
 `/health` does not call Spotify. It only checks the process and SQLite.
