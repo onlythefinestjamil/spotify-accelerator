@@ -2,7 +2,7 @@
 
 Fans authorize Spotify once. The server follows Juke The Movement, saves the current tracks to their library, and stores an encrypted refresh token. A daily job saves later releases until the fan deletes the connection at `/account`.
 
-This repository is the Node, Express, and SQLite server. It is not the iOS or Android app. Saves and follows use Spotify's `PUT /me/library`. Popularity alerts are off because Spotify removed that field.
+This repository is the Node, Express, and SQLite server. It is not the iOS or Android app. Saves and follows use Spotify's `PUT /me/library`. Track popularity is not collected, because Spotify removed that field.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ Required before `npm start`:
 | `SPOTIFY_CLIENT_SECRET` | Spotify app client secret |
 | `TOKEN_ENCRYPTION_KEY` | 64 hex characters. `openssl rand -hex 32` |
 
-In production, `REDIRECT_URI_PROD` is also required. Leave `DASHBOARD_TOKEN` empty to keep `/dashboard` closed. Leave `POPULARITY_MONITOR` unset. The full list, including rate limits, timezone, and store links, is in `.env.example`.
+In production, `REDIRECT_URI_PROD` is also required. Leave `DASHBOARD_TOKEN` empty to keep `/dashboard` closed. The full list, including rate limits, timezone, and store links, is in `.env.example`.
 
 Secret names, and only the names, are also listed in `HANDOFF.md`.
 
@@ -46,6 +46,10 @@ npm audit
 `npm test` is the Node test runner. Spotify is mocked. `npm run test:coverage` prints line, branch, and function coverage and fails if line coverage drops below 90%. `npm run check` is a syntax check. CI runs coverage, lint, the syntax check, and `npm audit` on Node 20, 22, and 24.
 
 `npm run smoke` is a manual live check. It is not part of CI. See [docs/smoke-test.md](docs/smoke-test.md).
+
+`/health` is `status: ok` when SQLite can be read. A failure is `status: error` with no path and no exception text.
+
+Key rotation, restoring a backup, and a Spotify outage are in [docs/ops.md](docs/ops.md). Report a vulnerability using [SECURITY.md](SECURITY.md).
 
 ## Backup
 
