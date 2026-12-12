@@ -2,7 +2,7 @@
 
 This repository is the Spotify pre-save server (Node, Express, SQLite). It is not the iOS or Android app. Expo install, expo-doctor, prebuild, export, splash, and expo-secure-store do not apply. There is no TypeScript project, so `tsc` does not apply. No EAS build, signing, store submission, or deploy was run.
 
-Secrets stay in the environment. Do not commit them. The secret names are `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `TOKEN_ENCRYPTION_KEY`, `DASHBOARD_TOKEN`, `ALERT_WEBHOOK_URL`, `DROPLET_IP`, and `SSH_USER`. Non-secret settings are listed in `.env.example`.
+Secrets stay in the environment. Do not commit them. The secret names are `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `TOKEN_ENCRYPTION_KEY`, `DASHBOARD_TOKEN`, `ALERT_WEBHOOK_URL`, `DROPLET_IP`, `SSH_USER`, and `SPOTIFY_SMOKE_REFRESH_TOKEN`. Non-secret settings are listed in `.env.example`. `CONTACT_EMAIL` is public, not a secret.
 
 ## What changed
 
@@ -33,21 +33,41 @@ Second pass (Spotify's February 2026 Web API changelog, checked against the curr
 
 The March 9, 2026 update on the February 6 blog postponed the narrower endpoint list for existing development-mode apps. The Premium requirement, the 5 authorized-user cap, and one client id per developer still took effect that day. This server follows the changelog's removed endpoints and fields anyway, because the old save, follow, and popularity calls were failing closed.
 
+Third pass:
+
+- CI uses `actions/checkout@v7` and `actions/setup-node@v7`. Those majors run on Node 24. v4 was still on Node 20 and warned on current GitHub runners. The workflow does not use `pull_request_target`.
+- Responses send a strict Content-Security-Policy (`default-src 'self'`, no `unsafe-inline`) plus the usual headers: nosniff, frame deny, referrer, permissions policy, COOP, CORP, and HSTS in production. This is a small middleware, not the `helmet` package, so the dependency tree stays the same. Page scripts are `/js/landing.js` and `/js/dashboard.js`.
+- OAuth start and callback share a limit (default 20 per 15 minutes per IP). Account deletion has its own (10 per 15 minutes). `/api/site`, `/api/tracks`, and `/health` share one (120 per minute). Dashboard login keeps its own failure limit. Counters are in memory.
+- SIGTERM and SIGINT stop cron, close the HTTP server, and close SQLite.
+- Startup checks env vars and prints every problem without repeating secret values. `.env.example` lists every name.
+- Logs are one JSON object per line. Token, secret, cookie, and authorization values are redacted. Axios failures log status and message, not request headers.
+- `npm run backup` copies SQLite with the online backup API. It is documented in `docs/backup.md` and is not scheduled.
+- Tests cover the OAuth pre-save, the next auto-save, and account deletion with Spotify mocked. `npm run test:coverage` fails under 90% line coverage. This pass measured 62 tests, 92.43% lines, 77.45% branches, 87.43% functions.
+- `npm run smoke` is a manual Premium development-app check for follow, save, and paging. It is documented in `docs/smoke-test.md` and is not in CI.
+- A Spotify 403 that says the user may not be registered is shown as the development-mode 5-user cap. The fan is not stored.
+- `/privacy` covers what is collected, retention, deletion, and contact. The contact line is `TODO for Jamil` and `privacy-todo@example.com` until `CONTACT_EMAIL` is set.
+- Pages have skip links, form labels, focus outlines, stronger secondary text (`#8a8a8a` on `#0a0a0a`), Open Graph tags, `/favicon.svg`, and a single-column layout under 640px.
+- Decrypt requires a 16-byte GCM auth tag (`authTagLength: 16`). A shorter or longer tag returns null.
+- `POST /account/delete` and `POST /dashboard/login` require a hidden `csrf` field that matches the `csrf_token` cookie. `SameSite=Lax` remains. A missing or mismatched token is 403 and does not delete or open the dashboard.
+
+No deploy, release build, or production process was run.
+
 ## How to verify
 
 ```bash
 npm ci
 npm test
+npm run test:coverage
 npm run lint
 npm run check
 npm audit
 ```
 
-`npm test` is 34 passing tests. They mock `PUT /me/library` for follow and for a 41-track save (two calls, no per-track retry). They cover a missing refresh token, honest auto-save counts, failed save events, the popularity flag, the dashboard session cookie, and login rate limiting. `npm audit` reports 0 vulnerabilities. `npm run check` is `node --check` on the server files.
+`npm test` is 62 passing tests. They mock `PUT /me/library`, the full authorize-then-save-then-delete path, a short GCM tag, a missing CSRF token, the development-mode 403, shutdown, and the backup copy. `npm run test:coverage` reported 92.43% lines, 77.45% branches, and 87.43% functions, and the script fails below 90% lines. `npm audit` reports 0 vulnerabilities. `npm run check` is `node --check` on the JavaScript files.
 
-Before `npm start`, set `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`) and the Spotify client id and secret. Set `DASHBOARD_TOKEN` to open the dashboard. In production set `REDIRECT_URI_PROD`. Leave `POPULARITY_MONITOR` unset.
+Before `npm start`, set `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`) and the Spotify client id and secret. Set `DASHBOARD_TOKEN` to open the dashboard. In production set `REDIRECT_URI_PROD`. Leave `POPULARITY_MONITOR` unset. Set `CONTACT_EMAIL` when the privacy contact is real.
 
-Live Spotify calls were not made from this pass. CI on GitHub is the check that Node 20, 22, and 24 all install `better-sqlite3`.
+Live Spotify calls were not made from this pass. The manual script is `npm run smoke` (`docs/smoke-test.md`). CI on GitHub is the check that Node 20, 22, and 24 all install `better-sqlite3`.
 
 ## Needs Jamil
 
@@ -60,5 +80,8 @@ Live Spotify calls were not made from this pass. CI on GitHub is the check that 
 7. Email is not collected. `user-read-email` was removed in this pass. Existing fans do not need to re-consent for a scope that is no longer requested. Stored email, country, and plan values are cleared the next time the server starts.
 8. Set `REDIRECT_URI_PROD` in production and `REDIRECT_URI_DEV` for any tunnel. The Host header is no longer accepted as a redirect URI.
 9. No Google Maps API key is committed in this repository, so none was moved.
-10. Confirm the Spotify app's quota mode and apply for extended access. Since March 9, 2026, a development-mode app requires a Premium owner and is capped at 5 authorized users. Extended quota mode is what a public pre-save needs if more than 5 fans will authorize. The February 6, 2026 blog (updated March 9) postponed the narrower endpoint list for existing apps; the Premium rule and the 5-user cap were not postponed.
+10. Confirm the Spotify app's quota mode and apply for extended access. Since March 9, 2026, a development-mode app requires a Premium owner and is capped at 5 authorized users. A fan who is not allowlisted now sees that message instead of a generic error. Extended quota mode is what a public pre-save needs if more than 5 fans will authorize. The February 6, 2026 blog (updated March 9) postponed the narrower endpoint list for existing apps; the Premium rule and the 5-user cap were not postponed.
 11. Popularity alerts are disabled pending a replacement metric. Spotify removed track `popularity` and `GET /tracks`. Leave `POPULARITY_MONITOR` unset. `ALERT_WEBHOOK_URL` is unused until a replacement exists. Do not commit the webhook URL.
+12. Replace the privacy contact. `/privacy` shows `TODO for Jamil` and `privacy-todo@example.com` until `CONTACT_EMAIL` is set. That address is public. It is not a secret.
+13. Run `npm run smoke` with the Premium development app. The checklist is `docs/smoke-test.md`. Do not commit `SPOTIFY_SMOKE_REFRESH_TOKEN`.
+14. Backups are manual. `docs/backup.md`. Nothing in this repo schedules them.
