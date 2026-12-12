@@ -12,8 +12,11 @@ jobs:
       matrix:
         node-version: [20, 22, 24]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # v4 of these actions runs on Node 20 and warns on current GitHub-hosted
+      # runners, which use Node 24. v7 is the current major and runs on Node 24.
+      # This workflow does not use pull_request_target.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
