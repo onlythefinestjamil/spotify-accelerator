@@ -40,16 +40,21 @@ describe('encryption key fails closed', () => {
   it('round-trips a refresh token and ignores bad ciphertext', () => {
     const userId = db.upsertUser('fan-1', {
       displayName: 'Fan',
-      email: 'fan@example.com',
       refreshToken: 'refresh-original',
-      country: 'US',
-      product: 'premium',
     });
     assert.equal(db.getRefreshToken(userId), 'refresh-original');
-    const profile = db.db.prepare('SELECT email, country, product FROM users WHERE id = ?').get(userId);
-    assert.equal(profile.email, null);
-    assert.equal(profile.country, null);
-    assert.equal(profile.product, null);
+    const fresh = db.db.prepare('SELECT email, country, product FROM users WHERE id = ?').get(userId);
+    assert.equal(fresh.email, null);
+    assert.equal(fresh.country, null);
+    assert.equal(fresh.product, null);
+    db.db.prepare('UPDATE users SET email = ?, country = ?, product = ? WHERE id = ?')
+      .run('fan@example.com', 'US', 'premium', userId);
+    db.upsertUser('fan-1', { displayName: 'Fan Again', refreshToken: 'refresh-original' });
+    const profile = db.db.prepare('SELECT display_name, email, country, product FROM users WHERE id = ?').get(userId);
+    assert.equal(profile.display_name, 'Fan Again');
+    assert.equal(profile.email, 'fan@example.com');
+    assert.equal(profile.country, 'US');
+    assert.equal(profile.product, 'premium');
 
     assert.equal(db.decrypt('not-a-token'), null);
     assert.equal(db.decrypt(null), null);
@@ -102,6 +107,10 @@ describe('encryption key fails closed', () => {
 
     const kept = db.upsertUser('fan-1', { displayName: 'Fan', refreshToken: '' });
     assert.equal(db.getRefreshToken(kept), 'refresh-original');
+    const profile = db.db.prepare('SELECT email, country, product FROM users WHERE id = ?').get(kept);
+    assert.equal(profile.email, 'fan@example.com');
+    assert.equal(profile.country, 'US');
+    assert.equal(profile.product, 'premium');
   });
 
   it('rejects a save event whose user does not exist', () => {

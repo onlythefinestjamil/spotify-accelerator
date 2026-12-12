@@ -194,14 +194,14 @@ module.exports = {
       : null;
     const existing = db.prepare('SELECT id FROM users WHERE spotify_id = ?').get(spotifyId);
     if (existing) {
+      // Leave email, country, and plan alone. Clearing them is
+      // npm run migrate:clear-profile, after a backup. A returning fan
+      // must not wipe those fields as a side effect of signing in.
       if (enc) {
         db.prepare(`
           UPDATE users SET
             display_name = COALESCE(?, display_name),
-            email = NULL,
             refresh_token_enc = ?,
-            country = NULL,
-            product = NULL,
             last_seen = CURRENT_TIMESTAMP
           WHERE spotify_id = ?
         `).run(displayName || null, enc, spotifyId);
@@ -209,9 +209,6 @@ module.exports = {
         db.prepare(`
           UPDATE users SET
             display_name = COALESCE(?, display_name),
-            email = NULL,
-            country = NULL,
-            product = NULL,
             last_seen = CURRENT_TIMESTAMP
           WHERE spotify_id = ?
         `).run(displayName || null, spotifyId);

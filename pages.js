@@ -208,7 +208,7 @@ function renderAccount({ state, csrf = '' }) {
     <div class="hero-content">
       <h1 class="hero-title">Delete your data</h1>
       ${banner}
-      <p id="delete-help" class="hero-subtitle">This removes your Spotify user id, display name, save history, and the encrypted refresh token from this server. It stops future auto-saves. It does not remove tracks already saved in the Spotify app. Email, country, and subscription plan are not stored.</p>
+      <p id="delete-help" class="hero-subtitle">This removes your Spotify user id, display name, save history, and the encrypted refresh token from this server. It stops future auto-saves. It does not remove tracks already saved in the Spotify app. A new authorization does not save email, country, or subscription plan. An older database may still have those fields until the operator clears them.</p>
       <form method="POST" action="/account/delete" class="login-form">
         <input type="hidden" name="csrf" value="${escapeHtml(csrf)}">
         <button type="submit" class="btn-primary" aria-describedby="delete-help">Delete my stored Spotify connection</button>
@@ -250,7 +250,7 @@ function renderPrivacy() {
       <p class="hero-subtitle">This policy covers the Juke The Movement Spotify pre-save site. It is not the privacy policy for a separate iOS or Android app unless that app sends you here.</p>
 
       <h2 class="section-title">What we collect</h2>
-      <p class="section-desc">When you authorize Spotify, we store your Spotify user id, your display name, and a refresh token. The refresh token is encrypted before it is written down. We store a save history for this artist's tracks: the track id, the time, and whether Spotify accepted the save. We set a short-lived cookie during Spotify sign-in, and a random session cookie so you can delete this data later. The session cookie is stored as a hash. Delete and dashboard forms also set a security-token cookie that has to match a hidden field, so another site cannot submit those forms. We do not store your email address, country, subscription plan, password, or payment details. Rate-limit counters stay in memory on the server and are not a database of fans.</p>
+      <p class="section-desc">When you authorize Spotify, we store your Spotify user id, your display name, and a refresh token. The refresh token is encrypted before it is written down. We store a save history for this artist's tracks: the track id, the time, and whether Spotify accepted the save. We set a short-lived cookie during Spotify sign-in, and a random session cookie so you can delete this data later. The session cookie is stored as a hash. Delete and dashboard forms also set a security-token cookie that has to match a hidden field, so another site cannot submit those forms. We do not request or save your email address, country, or subscription plan on a new authorization. An older database may still contain them until the operator clears them. We do not store your password or payment details. Rate-limit counters stay in memory on the server and are not a database of fans.</p>
 
       <h2 class="section-title">Why</h2>
       <p class="section-desc">We use the refresh token to follow the artist, save the current catalogue when you authorize, and save later releases until you delete the connection. Spotify receives the authorization because you approve it on Spotify's site. We do not sell this data and we do not give it to advertisers.</p>
