@@ -10,8 +10,11 @@
     "cron:daily": "node jobs/daily.js",
     "deploy": "pm2 start ecosystem.config.js --env production",
     "test": "node --test",
+    "test:coverage": "node scripts/run-coverage.js",
     "lint": "eslint .",
-    "check": "node --check server.js && node --check db.js && node --check spotify.js && node --check pages.js && node --check jobs/auto-save.js && node --check jobs/cron.js && node --check jobs/daily.js && node --check jobs/popularity-monitor.js && node --check jobs/refresh-user.js"
+    "check": "node scripts/syntax-check.js",
+    "backup": "node scripts/backup-sqlite.js",
+    "smoke": "node scripts/smoke-spotify.js"
   },
   "dependencies": {
     "axios": "^1.7.7",

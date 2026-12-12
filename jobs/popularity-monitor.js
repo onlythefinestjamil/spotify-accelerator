@@ -6,6 +6,8 @@
  * is 1, true, yes, or on. Even then it does not call Spotify. A replacement
  * metric has to be wired before alerts can run again.
  */
+const logger = require('../logger');
+
 function popularityMonitorEnabled() {
   const value = String(process.env.POPULARITY_MONITOR || '').trim().toLowerCase();
   return value === '1' || value === 'true' || value === 'yes' || value === 'on';
@@ -13,10 +15,10 @@ function popularityMonitorEnabled() {
 
 async function runPopularityMonitor() {
   if (!popularityMonitorEnabled()) {
-    console.log('[popularity] monitor off (POPULARITY_MONITOR unset). Spotify no longer returns popularity.');
+    logger.info('popularity monitor off');
     return { checked: 0, alerts: 0, enabled: false };
   }
-  console.warn('[popularity] POPULARITY_MONITOR is set, but Spotify removed popularity. No catalogue call was made.');
+  logger.warn('popularity monitor skipped because Spotify removed the field');
   return { checked: 0, alerts: 0, enabled: true, skipped: 'popularity_removed' };
 }
 

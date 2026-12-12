@@ -57,6 +57,9 @@ describe('encryption key fails closed', () => {
     const parts = stored.refresh_token_enc.split(':');
     parts[2] = parts[2].endsWith('aa') ? `${parts[2].slice(0, -2)}bb` : `${parts[2].slice(0, -2)}aa`;
     assert.equal(db.decrypt(parts.join(':')), null);
+    assert.equal(db.decrypt(`${parts[0]}:${parts[1]}:${parts[2].slice(0, 16)}`), null);
+    assert.equal(db.decrypt(`${parts[0]}:${parts[1]}:${parts[2]}aa`), null);
+    assert.equal(db.decrypt(stored.refresh_token_enc), 'refresh-original');
     assert.doesNotThrow(() => db.getRefreshToken(userId));
   });
 

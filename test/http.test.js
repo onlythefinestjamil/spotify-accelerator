@@ -315,21 +315,50 @@ describe('http', { concurrency: false }, () => {
     assert.equal(res.status, 403);
   });
 
+  async function issuedCsrf() {
+    const page = await request('GET', '/account');
+    const csrf = cookieValue(page.headers['set-cookie'], 'csrf_token');
+    assert.equal(csrf.length, 64);
+    assert.match(page.body, new RegExp(`name="csrf" value="${csrf}"`));
+    return csrf;
+  }
+
+  function postForm(urlPath, fields, cookie) {
+    const body = new URLSearchParams(fields).toString();
+    return request('POST', urlPath, {
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(body),
+        cookie,
+      },
+      body,
+    });
+  }
+
   it('deletes only the session holder, not someone who knows a Spotify id', async () => {
     const userId = db.upsertUser('victim', {
       displayName: 'Victim',
       refreshToken: 'victim-refresh',
     });
     const session = db.createSession(userId);
-    const forged = await request('POST', '/account/delete', {
-      headers: { cookie: 'juke_user=victim' },
+    const csrf = await issuedCsrf();
+
+    const missing = await request('POST', '/account/delete', {
+      headers: { cookie: `juke_user=${session}` },
     });
+    assert.equal(missing.status, 403);
+    assert.match(missing.body, /security token/);
+    assert.equal(db.getRefreshToken(userId), 'victim-refresh');
+
+    const mismatched = await postForm('/account/delete', { csrf: 'a'.repeat(64) }, `csrf_token=${csrf}; juke_user=${session}`);
+    assert.equal(mismatched.status, 403);
+    assert.equal(db.getRefreshToken(userId), 'victim-refresh');
+
+    const forged = await postForm('/account/delete', { csrf }, `csrf_token=${csrf}; juke_user=victim`);
     assert.match(forged.headers.location, /sign_in_required/);
     assert.equal(db.getRefreshToken(userId), 'victim-refresh');
 
-    const real = await request('POST', '/account/delete', {
-      headers: { cookie: `juke_user=${session}` },
-    });
+    const real = await postForm('/account/delete', { csrf }, `csrf_token=${csrf}; juke_user=${session}`);
     assert.equal(real.status, 302);
     assert.match(real.headers.location, /deleted=1/);
     assert.equal(db.getRefreshToken(userId), null);
@@ -359,15 +388,18 @@ describe('http', { concurrency: false }, () => {
   it('landing and dashboard markup match the launch fixes', () => {
     const landing = fs.readFileSync(path.join(__dirname, '../public/landing.html'), 'utf8');
     const dashboard = fs.readFileSync(path.join(__dirname, '../views/dashboard.html'), 'utf8');
+    const dashboardJs = fs.readFileSync(path.join(__dirname, '../public/js/dashboard.js'), 'utf8');
     assert.match(landing, /play\.google\.com/);
+    assert.match(landing, /src="\/js\/landing.js"/);
+    assert.doesNotMatch(landing, /<script>\s/);
     assert.doesNotMatch(landing, /fonts\.googleapis\.com/);
     assert.doesNotMatch(landing, /iOS \+ Android/);
-    assert.match(dashboard, /escapeHtml\(a\.alert_type\)/);
-    assert.match(dashboard, /escapeHtml\(a\.triggered_at\)/);
-    assert.match(dashboard, /escapeHtml\(u\.display_name/);
-    assert.match(dashboard, /saves\.succeeded/);
+    assert.match(dashboardJs, /escapeHtml\(alert\.alert_type\)/);
+    assert.match(dashboardJs, /escapeHtml\(alert\.triggered_at\)/);
+    assert.match(dashboardJs, /escapeHtml\(user\.display_name/);
+    assert.match(dashboardJs, /saves\.succeeded/);
+    assert.match(dashboard, /src="\/js\/dashboard.js"/);
     assert.match(dashboard, /Popularity monitor is off/);
-    assert.doesNotMatch(dashboard, /escapeHtml\(u\.country/);
     assert.doesNotMatch(dashboard, /<th>Country<\/th>/);
     assert.doesNotMatch(dashboard, /<th>Plan<\/th>/);
     assert.doesNotMatch(dashboard, /fonts\.googleapis\.com/);
@@ -381,18 +413,23 @@ describe('http', { concurrency: false }, () => {
     const previousMax = process.env.DASHBOARD_LOGIN_MAX;
     delete process.env.DASHBOARD_LOGIN_MAX;
 
-    const form = (token) => {
-      const body = `token=${encodeURIComponent(token)}`;
-      return request('POST', '/dashboard/login', {
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Content-Length': Buffer.byteLength(body),
-        },
-        body,
-      });
+    let csrf = '';
+    const form = async (token) => {
+      if (!csrf) {
+        const page = await request('GET', '/dashboard');
+        csrf = cookieValue(page.headers['set-cookie'], 'csrf_token');
+        assert.equal(csrf.length, 64);
+        assert.match(page.body, new RegExp(`name="csrf" value="${csrf}"`));
+      }
+      return postForm('/dashboard/login', { token, csrf }, `csrf_token=${csrf}`);
     };
 
     try {
+      const unsigned = await postForm('/dashboard/login', { token: 'test-dashboard-token' }, '');
+      assert.equal(unsigned.status, 403);
+      assert.match(unsigned.body, /security token/);
+      assert.equal(cookieValue(unsigned.headers['set-cookie'], 'dashboard_auth'), '');
+
       const rejected = await form('nope');
       assert.equal(rejected.status, 401);
       assert.match(rejected.body, /That token was rejected/);

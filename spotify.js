@@ -7,6 +7,7 @@
  * Track popularity and the user fields country, product, and email were removed.
  */
 const axios = require('axios');
+const logger = require('./logger');
 require('dotenv').config();
 
 const CLIENT_ID = process.env.SPOTIFY_CLIENT_ID;
@@ -27,33 +28,56 @@ const OAUTH_SCOPES = [
 // ---------------------------------------------------------------------------
 // Token management
 // ---------------------------------------------------------------------------
-async function exchangeCodeForToken(code, redirectUri) {
+function basicAuthHeader() {
+  return `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`;
+}
+
+async function exchangeCodeForToken(code, redirectUri, http = axios) {
   const params = new URLSearchParams();
   params.append('grant_type', 'authorization_code');
   params.append('code', code);
   params.append('redirect_uri', redirectUri);
 
-  const resp = await axios.post(TOKEN_URL, params, {
+  const resp = await http.post(TOKEN_URL, params, {
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`,
+      Authorization: basicAuthHeader(),
     },
   });
   return resp.data; // { access_token, token_type, expires_in, refresh_token, scope }
 }
 
-async function refreshAccessToken(refreshToken) {
+async function refreshAccessToken(refreshToken, http = axios) {
   const params = new URLSearchParams();
   params.append('grant_type', 'refresh_token');
   params.append('refresh_token', refreshToken);
 
-  const resp = await axios.post(TOKEN_URL, params, {
+  const resp = await http.post(TOKEN_URL, params, {
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`,
+      Authorization: basicAuthHeader(),
     },
   });
   return resp.data; // { access_token, expires_in, refresh_token?, scope, token_type }
+}
+
+/**
+ * Development-mode apps reject Web API calls for anyone who is not the owner
+ * or one of the 5 allowlisted users. Spotify's body says the user may not be
+ * registered. Authorization itself can still succeed before this 403.
+ */
+function devModeAllowlistRejection(err) {
+  const status = err && err.response && err.response.status;
+  if (status !== 403) return false;
+  const data = err.response.data;
+  let text = '';
+  if (typeof data === 'string') text = data;
+  else if (data && data.error && typeof data.error.message === 'string') text = data.error.message;
+  else if (data) text = JSON.stringify(data);
+  if (err.message) text = `${text}\n${err.message}`;
+  // Spotify's sentence is "the user may not be registered", which is not the
+  // substring "not registered".
+  return /not(?:\s+be)?\s+registered/.test(text.toLowerCase());
 }
 
 function spotifyMarket() {
@@ -124,8 +148,8 @@ function getAuthorizationUrl(state, redirectUri) {
 // ---------------------------------------------------------------------------
 // Authenticated API calls — pass a fresh access token
 // ---------------------------------------------------------------------------
-async function getMe(accessToken) {
-  const resp = await axios.get(`${API_BASE}/me`, {
+async function getMe(accessToken, http = axios) {
+  const resp = await http.get(`${API_BASE}/me`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   return resp.data;
@@ -156,7 +180,8 @@ async function saveTracks(accessToken, trackIds, http = axios) {
       await putLibrary(accessToken, batch.map((id) => `spotify:track:${id}`), http);
       savedIds.push(...batch);
     } catch (err) {
-      console.error('[spotify] PUT /me/library failed:', err.response?.status || err.message);
+      if (devModeAllowlistRejection(err)) throw err;
+      logger.error('spotify library save failed', logger.errorFields(err));
       failedIds.push(...batch);
     }
   }
@@ -184,21 +209,26 @@ function partitionSaveIds(trackIds, result) {
  * Returns { id, name, uri, album_id, release_date, duration_ms }.
  * Album paging still uses GET /artists/{id}/albums and GET /albums/{id}/tracks.
  */
-async function getArtistTracks(accessToken, artistId) {
+async function pageArtistTracks(accessToken, artistId, http = axios) {
   const market = spotifyMarket();
   const albums = [];
+  let albumPages = 0;
   let url = buildArtistAlbumsUrl(artistId, market);
+  const headers = { Authorization: `Bearer ${accessToken}` };
   while (url) {
-    const resp = await axios.get(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+    albumPages += 1;
+    const resp = await http.get(url, { headers });
     albums.push(...(resp.data.items || []));
     url = resolveNextUrl(resp.data.next);
   }
 
   const allTracks = [];
+  let trackPages = 0;
   for (const album of albums) {
     let tUrl = `${API_BASE}/albums/${encodeURIComponent(album.id)}/tracks?limit=50&market=${encodeURIComponent(market)}`;
     while (tUrl) {
-      const tResp = await axios.get(tUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
+      trackPages += 1;
+      const tResp = await http.get(tUrl, { headers });
       for (const t of tResp.data.items || []) {
         allTracks.push({
           id: t.id,
@@ -213,7 +243,12 @@ async function getArtistTracks(accessToken, artistId) {
     }
   }
 
-  return dedupeTracks(allTracks);
+  return { tracks: dedupeTracks(allTracks), albumPages, trackPages };
+}
+
+async function getArtistTracks(accessToken, artistId, http = axios) {
+  const page = await pageArtistTracks(accessToken, artistId, http);
+  return page.tracks;
 }
 
 module.exports = {
@@ -225,6 +260,8 @@ module.exports = {
   saveTracks,
   partitionSaveIds,
   getArtistTracks,
+  pageArtistTracks,
+  devModeAllowlistRejection,
   resolveNextUrl,
   buildArtistAlbumsUrl,
   dedupeTracks,

@@ -109,4 +109,109 @@ describe('spotify request shapes', () => {
     assert.equal(spotify.getArtistStats, undefined);
     assert.equal(spotify.withPopularity, undefined);
   });
+
+  it('exchanges, refreshes, and reads a profile through the injected client', async () => {
+    const http = {
+      async post(url, body) {
+        assert.equal(url, 'https://accounts.spotify.com/api/token');
+        const text = String(body);
+        if (text.includes('authorization_code')) {
+          assert.match(text, /code=abc/);
+          return { data: { access_token: 'access', refresh_token: 'refresh' } };
+        }
+        assert.match(text, /grant_type=refresh_token/);
+        assert.match(text, /refresh_token=refresh/);
+        return { data: { access_token: 'next' } };
+      },
+      async get(url, config) {
+        assert.equal(url, 'https://api.spotify.com/v1/me');
+        assert.equal(config.headers.Authorization, 'Bearer access');
+        return { data: { id: 'user', display_name: 'Fan' } };
+      },
+    };
+    const token = await spotify.exchangeCodeForToken('abc', 'http://127.0.0.1:3000/callback', http);
+    assert.equal(token.access_token, 'access');
+    const me = await spotify.getMe('access', http);
+    assert.equal(me.display_name, 'Fan');
+    const refreshed = await spotify.refreshAccessToken('refresh', http);
+    assert.equal(refreshed.access_token, 'next');
+  });
+
+  it('pages albums and tracks through Spotify next URLs and dedupes', async () => {
+    const calls = [];
+    const http = {
+      async get(url) {
+        calls.push(url);
+        if (url.includes('/artists/') && !url.includes('offset=50')) {
+          return {
+            data: {
+              items: [{ id: 'al1', release_date: '2026-01-01' }],
+              next: 'https://api.spotify.com/v1/artists/abc/albums?offset=50&limit=50&market=US',
+            },
+          };
+        }
+        if (url.includes('/artists/')) {
+          return { data: { items: [{ id: 'al2', release_date: '2026-02-01' }], next: null } };
+        }
+        if (url.includes('/albums/al1/') && url.includes('offset=50')) {
+          return {
+            data: {
+              items: [
+                { id: 't1', name: 'One again', uri: 'spotify:track:t1', duration_ms: 1000 },
+                { id: 't2', name: 'Two', uri: 'spotify:track:t2', duration_ms: 2000 },
+              ],
+              next: null,
+            },
+          };
+        }
+        if (url.includes('/albums/al1/')) {
+          return {
+            data: {
+              items: [{ id: 't1', name: 'One', uri: 'spotify:track:t1', duration_ms: 1000 }],
+              next: 'https://api.spotify.com/v1/albums/al1/tracks?offset=50&limit=50&market=US',
+            },
+          };
+        }
+        if (url.includes('/albums/al2/')) {
+          return {
+            data: {
+              items: [{ id: 't3', name: 'Three', uri: 'spotify:track:t3', duration_ms: 3000 }],
+              next: null,
+            },
+          };
+        }
+        throw new Error(`unexpected ${url}`);
+      },
+    };
+    const page = await spotify.pageArtistTracks('token', 'abc', http);
+    assert.equal(page.albumPages, 2);
+    assert.equal(page.trackPages, 3);
+    assert.deepEqual(page.tracks.map((track) => track.id), ['t1', 't2', 't3']);
+    assert.equal(page.tracks[0].name, 'One');
+    assert.equal(calls.some((url) => url.includes('/v1/v1/')), false);
+    const tracks = await spotify.getArtistTracks('token', 'abc', http);
+    assert.equal(tracks.length, 3);
+  });
+
+  it('stops a library save when development mode rejects the user', async () => {
+    const calls = [];
+    const http = {
+      async put(_url, _data, config) {
+        calls.push(config.params.uris);
+        const err = new Error('forbidden');
+        err.response = {
+          status: 403,
+          data: { error: { message: 'Check settings on https://developer.spotify.com/dashboard, the user may not be registered.' } },
+        };
+        throw err;
+      },
+    };
+    await assert.rejects(
+      () => spotify.saveTracks('access-token', ['a', 'b'], http),
+      (err) => spotify.devModeAllowlistRejection(err),
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(spotify.devModeAllowlistRejection({ response: { status: 400, data: 'not registered' } }), false);
+    assert.equal(spotify.devModeAllowlistRejection({ response: { status: 403, data: { error: { message: 'invalid id' } } } }), false);
+  });
 });

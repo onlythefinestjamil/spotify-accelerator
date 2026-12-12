@@ -4,48 +4,62 @@
  * Auto-save runs daily at 09:00 in CRON_TIMEZONE. The popularity monitor is
  * not scheduled unless POPULARITY_MONITOR is on, and that job does not call
  * Spotify while the popularity field is gone.
+ * startCronJobs() returns a handle. shutdown calls stop() so the timers end.
  */
 const cron = require('node-cron');
+const logger = require('../logger');
 const { runAutoSave } = require('./auto-save');
 const { runPopularityMonitor, popularityMonitorEnabled } = require('./popularity-monitor');
 
 function startCronJobs() {
   const timezone = process.env.CRON_TIMEZONE || 'America/New_York';
   const options = { timezone, noOverlap: true };
+  const tasks = [];
 
-  cron.schedule('0 9 * * *', async () => {
-    console.log('[cron] running daily auto-save');
+  tasks.push(cron.schedule('0 9 * * *', async () => {
+    logger.info('cron running auto-save');
     try {
       await runAutoSave();
-    } catch (e) {
-      console.error('[cron] auto-save error:', e.message);
+    } catch (err) {
+      logger.error('cron auto-save failed', logger.errorFields(err));
     }
-  }, options);
+  }, options));
 
   if (popularityMonitorEnabled()) {
-    cron.schedule('0 */6 * * *', async () => {
-      console.log('[cron] running popularity monitor');
+    tasks.push(cron.schedule('0 */6 * * *', async () => {
+      logger.info('cron running popularity monitor');
       try {
         await runPopularityMonitor();
-      } catch (e) {
-        console.error('[cron] popularity monitor error:', e.message);
+      } catch (err) {
+        logger.error('cron popularity monitor failed', logger.errorFields(err));
       }
-    }, options);
+    }, options));
   }
 
-  setTimeout(async () => {
+  const delay = Number(process.env.CRON_STARTUP_DELAY_MS ?? 5000);
+  const startupTimer = setTimeout(async () => {
     try {
       await runAutoSave();
       if (popularityMonitorEnabled()) await runPopularityMonitor();
-    } catch (e) {
-      console.error('[cron] startup run error:', e.message);
+    } catch (err) {
+      logger.error('cron startup run failed', logger.errorFields(err));
     }
-  }, 5000);
+  }, Number.isFinite(delay) && delay >= 0 ? delay : 5000);
 
-  const popularityNote = popularityMonitorEnabled()
-    ? 'popularity flag on, but Spotify removed the field so no alerts are sent'
-    : 'popularity monitor off';
-  console.log(`[cron] jobs scheduled: auto-save (9 AM ${timezone} daily), ${popularityNote}`);
+  logger.info('cron scheduled', {
+    timezone,
+    popularity: popularityMonitorEnabled(),
+  });
+
+  return {
+    stop() {
+      clearTimeout(startupTimer);
+      for (const task of tasks) {
+        task.stop();
+        if (typeof task.destroy === 'function') task.destroy();
+      }
+    },
+  };
 }
 
 module.exports = { startCronJobs };

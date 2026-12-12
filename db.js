@@ -6,6 +6,7 @@ const Database = require('better-sqlite3');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const logger = require('./logger');
 require('dotenv').config();
 
 const DB_PATH = process.env.DB_PATH || './data/accelerator.db';
@@ -44,6 +45,7 @@ function encrypt(text) {
     'aes-256-gcm',
     Buffer.from(ENCRYPTION_KEY, 'hex'),
     iv,
+    { authTagLength: 16 },
   );
   let encrypted = cipher.update(text, 'utf8');
   encrypted = Buffer.concat([encrypted, cipher.final()]);
@@ -54,19 +56,25 @@ function encrypt(text) {
 function decrypt(encryptedString) {
   try {
     if (typeof encryptedString !== 'string' || !encryptedString) return null;
-    const [ivHex, dataHex, tagHex] = encryptedString.split(':');
-    if (!ivHex || !dataHex || !tagHex) return null;
+    const parts = encryptedString.split(':');
+    if (parts.length !== 3) return null;
+    const [ivHex, dataHex, tagHex] = parts;
+    // A short GCM tag is not authenticated. Require the 16-byte tag this app writes.
+    if (!/^[0-9a-fA-F]{32}$/.test(ivHex)) return null;
+    if (!/^[0-9a-fA-F]+$/.test(dataHex) || dataHex.length % 2 !== 0) return null;
+    if (!/^[0-9a-fA-F]{32}$/.test(tagHex)) return null;
     const decipher = crypto.createDecipheriv(
       'aes-256-gcm',
       Buffer.from(ENCRYPTION_KEY, 'hex'),
       Buffer.from(ivHex, 'hex'),
+      { authTagLength: 16 },
     );
     decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
     let decrypted = decipher.update(Buffer.from(dataHex, 'hex'));
     decrypted = Buffer.concat([decrypted, decipher.final()]);
     return decrypted.toString('utf8');
   } catch {
-    console.error('[db] refresh token could not be decrypted');
+    logger.error('refresh token could not be decrypted');
     return null;
   }
 }
@@ -150,7 +158,7 @@ function migrate() {
     db.exec('ALTER TABLE users ADD COLUMN session_token_hash TEXT');
   }
   relaxUserColumns();
-  console.log('[db] migration complete');
+  logger.info('database migration complete');
 }
 
 // Older databases required a refresh token and stored email, country, and

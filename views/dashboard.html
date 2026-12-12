@@ -4,20 +4,29 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Dashboard — Juke The Movement Accelerator</title>
+  <meta name="description" content="Private pre-save dashboard for Juke The Movement.">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <meta property="og:title" content="Dashboard — Juke The Movement Accelerator">
+  <meta property="og:description" content="Private pre-save dashboard for Juke The Movement.">
+  <meta property="og:type" content="website">
   <link rel="stylesheet" href="/css/style.css">
 </head>
 <body class="dashboard-page">
-  <nav class="nav dashboard-nav">
-    <div class="nav-logo">JUKE<span>THE MOVEMENT</span></div>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <nav class="nav dashboard-nav" aria-label="Dashboard">
+    <a href="/" class="nav-logo">JUKE<span>THE MOVEMENT</span></a>
     <div class="nav-right">
       <a href="/" class="nav-link">Pre-Save</a>
       <a href="/privacy" class="nav-link">Privacy</a>
     </div>
   </nav>
 
-  <div class="dashboard-container">
+  <main id="main" class="dashboard-container">
     <h1 class="dashboard-title">Accelerator Dashboard</h1>
     <p class="dashboard-subtitle">Pre-save growth and save events. Popularity scores are not available. This page is private.</p>
+    <p id="dashboard-error" class="auth-error is-hidden" role="alert"></p>
 
     <div class="stat-cards">
       <div class="stat-card">
@@ -43,14 +52,14 @@
     </div>
 
     <div class="panel">
-      <h2 class="panel-title">Catalogue</h2>
+      <h2 class="panel-title" id="catalogue-heading">Catalogue</h2>
       <div class="table-wrap">
-        <table class="data-table" id="tracks-table">
+        <table class="data-table" id="tracks-table" aria-labelledby="catalogue-heading">
           <thead>
             <tr>
-              <th>Track</th>
-              <th>Release Date</th>
-              <th>Duration</th>
+              <th scope="col">Track</th>
+              <th scope="col">Release Date</th>
+              <th scope="col">Duration</th>
             </tr>
           </thead>
           <tbody id="tracks-body">
@@ -68,13 +77,13 @@
     </div>
 
     <div class="panel">
-      <h2 class="panel-title">Recent Pre-Saves</h2>
+      <h2 class="panel-title" id="fans-heading">Recent Pre-Saves</h2>
       <div class="table-wrap">
-        <table class="data-table" id="users-table">
+        <table class="data-table" id="users-table" aria-labelledby="fans-heading">
           <thead>
             <tr>
-              <th>Fan</th>
-              <th>Joined</th>
+              <th scope="col">Fan</th>
+              <th scope="col">Joined</th>
             </tr>
           </thead>
           <tbody id="users-body">
@@ -83,107 +92,13 @@
         </table>
       </div>
     </div>
-  </div>
+  </main>
 
   <footer class="footer">
     <p>Juke The Movement × Spotify Accelerator</p>
     <p><a href="/privacy">Privacy</a> · <a href="/account">Delete your data</a></p>
   </footer>
 
-  <script>
-    async function loadDashboard() {
-      try {
-        const [statsResp, tracksResp, alertsResp] = await Promise.all([
-          fetch('/api/stats').then(r => r.json()),
-          fetch('/api/tracks').then(r => r.json()),
-          fetch('/api/alerts').then(r => r.json()),
-        ]);
-
-        if (statsResp.success === true) {
-          document.getElementById('stat-users').textContent = statsResp.userCount;
-          document.getElementById('stat-tracks').textContent = statsResp.trackCount;
-          document.getElementById('stat-events').textContent = statsResp.saves.total;
-          document.getElementById('stat-events-breakdown').textContent =
-            '✓ ' + statsResp.saves.succeeded + ' · ⏳ ' + statsResp.saves.pending + ' · ✗ ' + statsResp.saves.failed;
-          document.getElementById('stat-alerts').textContent = statsResp.alertCount;
-          if (statsResp.alertCount > 0) {
-            document.querySelector('.alert-card').classList.add('alert-active');
-          }
-        }
-
-        if (tracksResp.success === true) {
-          const tracks = tracksResp.tracks || [];
-          const tbody = document.getElementById('tracks-body');
-          tbody.innerHTML = '';
-          if (tracks.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="3" class="loading-cell">No tracks yet</td></tr>';
-          } else {
-            for (const t of tracks.slice(0, 15)) {
-              const row = document.createElement('tr');
-              row.innerHTML = `
-                <td>${escapeHtml(t.track_name)}</td>
-                <td>${escapeHtml(t.release_date || '—')}</td>
-                <td>${escapeHtml(formatDuration(t.duration_ms))}</td>
-              `;
-              tbody.appendChild(row);
-            }
-          }
-        }
-
-        const alertsContainer = document.getElementById('alerts-container');
-        if (alertsResp.success === true && alertsResp.alerts.length > 0) {
-          alertsContainer.innerHTML = '';
-          for (const a of alertsResp.alerts.slice(0, 10)) {
-            const div = document.createElement('div');
-            div.className = 'alert-item';
-            div.innerHTML = `
-              <div class="alert-type">${escapeHtml(a.alert_type)}</div>
-              <div class="alert-msg">${escapeHtml(a.message)}</div>
-              <div class="alert-time">${escapeHtml(a.triggered_at)}</div>
-            `;
-            alertsContainer.appendChild(div);
-          }
-        } else {
-          alertsContainer.innerHTML = '<p class="loading-cell">No alerts yet</p>';
-        }
-
-        if (statsResp.success === true && statsResp.recentUsers) {
-          const ubody = document.getElementById('users-body');
-          ubody.innerHTML = '';
-          if (statsResp.recentUsers.length === 0) {
-            ubody.innerHTML = '<tr><td colspan="2" class="loading-cell">No fans yet</td></tr>';
-          } else {
-            for (const u of statsResp.recentUsers) {
-              const row = document.createElement('tr');
-              row.innerHTML = `
-                <td>${escapeHtml(u.display_name || '—')}</td>
-                <td>${escapeHtml(u.created_at || '—')}</td>
-              `;
-              ubody.appendChild(row);
-            }
-          }
-        }
-      } catch (e) {
-        console.error('dashboard load error');
-      }
-    }
-
-    function escapeHtml(s) {
-      const div = document.createElement('div');
-      div.textContent = s || '';
-      return div.innerHTML;
-    }
-
-    function formatDuration(ms) {
-      const n = Number(ms);
-      if (!n) return '—';
-      const min = Math.floor(n / 60000);
-      const sec = Math.floor((n % 60000) / 1000);
-      return min + ':' + sec.toString().padStart(2, '0');
-    }
-
-    loadDashboard();
-    setInterval(loadDashboard, 60000);
-  </script>
+  <script src="/js/dashboard.js"></script>
 </body>
 </html>
