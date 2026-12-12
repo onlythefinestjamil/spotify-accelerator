@@ -1,17 +1,25 @@
 /**
- * Opt-in schema changes. Each one copies the database first and stops if
- * that copy fails. Startup does not call these.
+ * Opt-in schema changes. Each one copies the database, checks that copy,
+ * and stops if the database is in use or the copy does not match.
+ * Startup does not call these. Pass --force to skip only the in-use check.
  */
+const fs = require('fs');
 const path = require('path');
-const { backupDatabase, defaultDest } = require('./backup-sqlite');
+const { verifiedBackup, defaultDest } = require('./backup-sqlite');
+const { assertDatabaseIdle, parseFlags } = require('./db-lock');
 
-async function openAfterBackup(env) {
+async function openAfterBackup(env, argv = []) {
   const sourcePath = path.resolve(env.DB_PATH || './data/accelerator.db');
   const destPath = path.resolve(env.MIGRATE_BACKUP_PATH || defaultDest(sourcePath));
   if (destPath === sourcePath) {
     throw new Error('Refusing to write the backup on top of the live database.');
   }
-  await backupDatabase(sourcePath, destPath);
+  if (!fs.existsSync(sourcePath)) {
+    throw new Error('Database file was not found. Set DB_PATH. Nothing was changed.');
+  }
+  const flags = parseFlags(argv);
+  assertDatabaseIdle(sourcePath, env, { force: flags.force });
+  await verifiedBackup(sourcePath, destPath, { timeoutMs: env.BACKUP_TIMEOUT_MS });
   const Database = require('better-sqlite3');
   const database = new Database(sourcePath);
   return { database, backupPath: destPath };
@@ -104,10 +112,10 @@ function clearLegacyProfile(database) {
   return { rebuilt, cleared, users: after.length };
 }
 
-async function runDropPopularity(env = process.env) {
+async function runDropPopularity(env = process.env, argv = []) {
   let opened;
   try {
-    opened = await openAfterBackup(env);
+    opened = await openAfterBackup(env, argv);
   } catch (err) {
     console.error(err.message);
     console.error('Nothing was dropped.');
@@ -127,10 +135,10 @@ async function runDropPopularity(env = process.env) {
   }
 }
 
-async function runClearProfile(env = process.env) {
+async function runClearProfile(env = process.env, argv = []) {
   let opened;
   try {
-    opened = await openAfterBackup(env);
+    opened = await openAfterBackup(env, argv);
   } catch (err) {
     console.error(err.message);
     console.error('Nothing was cleared.');
@@ -155,4 +163,5 @@ module.exports = {
   clearLegacyProfile,
   runDropPopularity,
   runClearProfile,
+  openAfterBackup,
 };
