@@ -17,7 +17,7 @@
 
   <div class="dashboard-container">
     <h1 class="dashboard-title">Accelerator Dashboard</h1>
-    <p class="dashboard-subtitle">Pre-save growth, track popularity, and save events. This page is private.</p>
+    <p class="dashboard-subtitle">Pre-save growth and save events. Popularity scores are not available. This page is private.</p>
 
     <div class="stat-cards">
       <div class="stat-card">
@@ -36,26 +36,25 @@
         <div class="stat-trend" id="stat-events-breakdown">—</div>
       </div>
       <div class="stat-card alert-card">
-        <div class="stat-label">Active Alerts</div>
+        <div class="stat-label">Alerts</div>
         <div class="stat-value" id="stat-alerts">—</div>
-        <div class="stat-trend">Popularity 20+ triggers</div>
+        <div class="stat-trend">Popularity monitor is off</div>
       </div>
     </div>
 
     <div class="panel">
-      <h2 class="panel-title">Top Tracks by Popularity</h2>
+      <h2 class="panel-title">Catalogue</h2>
       <div class="table-wrap">
         <table class="data-table" id="tracks-table">
           <thead>
             <tr>
               <th>Track</th>
-              <th>Popularity</th>
               <th>Release Date</th>
               <th>Duration</th>
             </tr>
           </thead>
           <tbody id="tracks-body">
-            <tr><td colspan="4" class="loading-cell">Loading...</td></tr>
+            <tr><td colspan="3" class="loading-cell">Loading...</td></tr>
           </tbody>
         </table>
       </div>
@@ -75,13 +74,11 @@
           <thead>
             <tr>
               <th>Fan</th>
-              <th>Country</th>
-              <th>Plan</th>
               <th>Joined</th>
             </tr>
           </thead>
           <tbody id="users-body">
-            <tr><td colspan="4" class="loading-cell">Loading...</td></tr>
+            <tr><td colspan="2" class="loading-cell">Loading...</td></tr>
           </tbody>
         </table>
       </div>
@@ -115,19 +112,16 @@
         }
 
         if (tracksResp.success === true) {
-          const tracks = (tracksResp.tracks || []).sort((a, b) => b.popularity - a.popularity);
+          const tracks = tracksResp.tracks || [];
           const tbody = document.getElementById('tracks-body');
           tbody.innerHTML = '';
           if (tracks.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="4" class="loading-cell">No tracks yet</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="3" class="loading-cell">No tracks yet</td></tr>';
           } else {
             for (const t of tracks.slice(0, 15)) {
               const row = document.createElement('tr');
-              const popularity = Math.max(0, Math.min(100, Number(t.popularity) || 0));
-              const popClass = popularity >= 20 ? 'pop-high' : '';
               row.innerHTML = `
                 <td>${escapeHtml(t.track_name)}</td>
-                <td class="${popClass}"><span class="pop-bar"><span class="pop-fill" style="width:${popularity}%"></span></span> ${popularity}</td>
                 <td>${escapeHtml(t.release_date || '—')}</td>
                 <td>${escapeHtml(formatDuration(t.duration_ms))}</td>
               `;
@@ -157,14 +151,12 @@
           const ubody = document.getElementById('users-body');
           ubody.innerHTML = '';
           if (statsResp.recentUsers.length === 0) {
-            ubody.innerHTML = '<tr><td colspan="4" class="loading-cell">No fans yet</td></tr>';
+            ubody.innerHTML = '<tr><td colspan="2" class="loading-cell">No fans yet</td></tr>';
           } else {
             for (const u of statsResp.recentUsers) {
               const row = document.createElement('tr');
               row.innerHTML = `
                 <td>${escapeHtml(u.display_name || '—')}</td>
-                <td>${escapeHtml(u.country || '—')}</td>
-                <td>${escapeHtml(u.product || '—')}</td>
                 <td>${escapeHtml(u.created_at || '—')}</td>
               `;
               ubody.appendChild(row);

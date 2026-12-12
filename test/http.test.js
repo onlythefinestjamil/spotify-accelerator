@@ -20,11 +20,18 @@ delete process.env.REDIRECT_URI_PROD;
 
 const db = require('../db');
 const spotify = require('../spotify');
-const { app, getRedirectUri } = require('../server');
+const { app, getRedirectUri, resetDashboardLoginLimits } = require('../server');
 
 function cookieHeader(setCookie) {
   const list = !setCookie ? [] : (Array.isArray(setCookie) ? setCookie : [setCookie]);
   return list.map((cookie) => cookie.split(';')[0]).join('; ');
+}
+
+function cookieValue(setCookie, name) {
+  const list = !setCookie ? [] : (Array.isArray(setCookie) ? setCookie : [setCookie]);
+  const row = list.find((cookie) => cookie.startsWith(`${name}=`));
+  if (!row) return '';
+  return decodeURIComponent(row.split(';')[0].slice(name.length + 1));
 }
 
 describe('http', { concurrency: false }, () => {
@@ -90,10 +97,7 @@ describe('http', { concurrency: false }, () => {
   it('keeps save counts from hiding the success flag and hides fans when signed out', async () => {
     const userId = db.upsertUser('fan-secret', {
       displayName: 'SECRET_FAN_NAME',
-      email: 'secret@example.com',
       refreshToken: 'refresh',
-      country: 'US',
-      product: 'premium',
     });
     db.upsertTrack({
       id: 'public-track',
@@ -119,10 +123,16 @@ describe('http', { concurrency: false }, () => {
     assert.equal(body.success, true);
     assert.equal(body.saves.succeeded, 0);
     assert.equal(body.saves.failed, 1);
+    assert.equal(body.recentUsers[0].display_name, 'SECRET_FAN_NAME');
+    assert.equal(body.recentUsers[0].country, undefined);
+    assert.equal(body.recentUsers[0].product, undefined);
+    assert.equal(body.recentUsers[0].email, undefined);
+    assert.equal(JSON.stringify(body).includes('secret@example.com'), false);
 
     const tracks = await request('GET', '/api/tracks');
     assert.equal(tracks.status, 200);
     assert.equal(tracks.body.includes('SECRET_FAN_NAME'), false);
+    assert.equal(JSON.parse(tracks.body).tracks[0].popularity, undefined);
 
     const alerts = await request('GET', '/api/alerts');
     assert.equal(alerts.status, 401);
@@ -191,6 +201,11 @@ describe('http', { concurrency: false }, () => {
       assert.equal(page.body.includes('Every current track has been saved'), false);
       assert.match(page.body, /did not confirm the follow/);
       assert.match(page.body, /rejected 1 track save/);
+      assert.match(page.body, /Join Membership/);
+      const stored = db.db.prepare('SELECT email, country, product FROM users WHERE spotify_id = ?').get('sp-user');
+      assert.equal(stored.email, null);
+      assert.equal(stored.country, null);
+      assert.equal(stored.product, null);
 
       const user = db.db.prepare('SELECT id FROM users WHERE spotify_id = ?').get('sp-user');
       const event = db.db.prepare('SELECT status FROM save_events WHERE user_id = ? AND track_id = ?').get(user.id, 'tr1');
@@ -200,13 +215,58 @@ describe('http', { concurrency: false }, () => {
     }
   });
 
+  it('finishes OAuth when Spotify omits the refresh token and does not store email', async () => {
+    const originals = {
+      exchangeCodeForToken: spotify.exchangeCodeForToken,
+      getMe: spotify.getMe,
+      followArtist: spotify.followArtist,
+      getArtistTracks: spotify.getArtistTracks,
+      saveTracks: spotify.saveTracks,
+    };
+    spotify.exchangeCodeForToken = async () => ({ access_token: 'access' });
+    spotify.getMe = async () => ({
+      id: 'no-refresh-user',
+      display_name: 'No Refresh',
+      email: 'should-not-store@example.com',
+      country: 'US',
+      product: 'premium',
+    });
+    spotify.followArtist = async () => {};
+    spotify.getArtistTracks = async () => ([{
+      id: 'tr-nr',
+      name: 'Song',
+      uri: 'spotify:track:tr-nr',
+      album_id: 'al',
+      release_date: '2026-01-01',
+      duration_ms: 1000,
+    }]);
+    spotify.saveTracks = async () => ({ savedIds: ['tr-nr'], failedIds: [] });
+    try {
+      const start = await request('GET', '/auth/spotify');
+      const state = new URL(start.headers.location).searchParams.get('state');
+      const callback = await request('GET', `/callback?code=abc&state=${state}`, {
+        headers: { cookie: cookieHeader(start.headers['set-cookie']) },
+      });
+      assert.equal(callback.status, 302);
+      assert.match(callback.headers.location, /follow=ok/);
+      assert.match(callback.headers.location, /saved=1/);
+      assert.equal(callback.headers.location.includes('auth_error'), false);
+      const row = db.db.prepare(
+        'SELECT email, country, product, refresh_token_enc FROM users WHERE spotify_id = ?',
+      ).get('no-refresh-user');
+      assert.equal(row.email, null);
+      assert.equal(row.country, null);
+      assert.equal(row.product, null);
+      assert.equal(row.refresh_token_enc, null);
+    } finally {
+      Object.assign(spotify, originals);
+    }
+  });
+
   it('deletes on a Spotify re-auth and does not follow or save', async () => {
     const userId = db.upsertUser('reauth-user', {
       displayName: 'Reauth',
-      email: null,
       refreshToken: 'still-there',
-      country: 'US',
-      product: 'free',
     });
     const originals = {
       exchangeCodeForToken: spotify.exchangeCodeForToken,
@@ -246,6 +306,8 @@ describe('http', { concurrency: false }, () => {
     const failedSave = await request('GET', '/success?follow=ok&save=error&saved=0&failed=0');
     assert.match(failedSave.body, /Do not assume your library was updated/);
     assert.equal(failedSave.body.includes('Pre-save complete'), false);
+    assert.match(page.body, /Join Membership/);
+    assert.match(page.body, /Locked In \$14\.99/);
   });
 
   it('rejects a callback whose state does not match', async () => {
@@ -256,10 +318,7 @@ describe('http', { concurrency: false }, () => {
   it('deletes only the session holder, not someone who knows a Spotify id', async () => {
     const userId = db.upsertUser('victim', {
       displayName: 'Victim',
-      email: null,
       refreshToken: 'victim-refresh',
-      country: 'US',
-      product: 'free',
     });
     const session = db.createSession(userId);
     const forged = await request('POST', '/account/delete', {
@@ -305,10 +364,84 @@ describe('http', { concurrency: false }, () => {
     assert.doesNotMatch(landing, /iOS \+ Android/);
     assert.match(dashboard, /escapeHtml\(a\.alert_type\)/);
     assert.match(dashboard, /escapeHtml\(a\.triggered_at\)/);
-    assert.match(dashboard, /escapeHtml\(u\.country/);
+    assert.match(dashboard, /escapeHtml\(u\.display_name/);
     assert.match(dashboard, /saves\.succeeded/);
+    assert.match(dashboard, /Popularity monitor is off/);
+    assert.doesNotMatch(dashboard, /escapeHtml\(u\.country/);
+    assert.doesNotMatch(dashboard, /<th>Country<\/th>/);
+    assert.doesNotMatch(dashboard, /<th>Plan<\/th>/);
     assert.doesNotMatch(dashboard, /fonts\.googleapis\.com/);
+    assert.doesNotMatch(landing, /Popularity:/);
     assert.equal(fs.existsSync(path.join(__dirname, '../public/success.html')), false);
     assert.equal(fs.existsSync(path.join(__dirname, '../public/dashboard.html')), false);
+  });
+
+  it('stores a random dashboard session and rate-limits login attempts', async () => {
+    resetDashboardLoginLimits();
+    const previousMax = process.env.DASHBOARD_LOGIN_MAX;
+    delete process.env.DASHBOARD_LOGIN_MAX;
+
+    const form = (token) => {
+      const body = `token=${encodeURIComponent(token)}`;
+      return request('POST', '/dashboard/login', {
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Length': Buffer.byteLength(body),
+        },
+        body,
+      });
+    };
+
+    try {
+      const rejected = await form('nope');
+      assert.equal(rejected.status, 401);
+      assert.match(rejected.body, /That token was rejected/);
+      assert.equal(cookieValue(rejected.headers['set-cookie'], 'dashboard_auth'), '');
+
+      const accepted = await form('test-dashboard-token');
+      assert.equal(accepted.status, 302);
+      const sessionId = cookieValue(accepted.headers['set-cookie'], 'dashboard_auth');
+      assert.notEqual(sessionId, '');
+      assert.notEqual(sessionId, 'test-dashboard-token');
+      assert.equal(sessionId.length, 64);
+
+      const rawCookie = await request('GET', '/api/stats', {
+        headers: { cookie: 'dashboard_auth=test-dashboard-token' },
+      });
+      assert.equal(rawCookie.status, 401);
+
+      const withSession = await request('GET', '/dashboard', {
+        headers: { cookie: `dashboard_auth=${sessionId}` },
+      });
+      assert.equal(withSession.status, 200);
+      assert.match(withSession.body, /Catalogue/);
+      assert.doesNotMatch(withSession.body, /Top Tracks by Popularity/);
+
+      const stats = await request('GET', '/api/stats', {
+        headers: { cookie: `dashboard_auth=${sessionId}` },
+      });
+      assert.equal(stats.status, 200);
+
+      const again = await form('test-dashboard-token');
+      const nextSession = cookieValue(again.headers['set-cookie'], 'dashboard_auth');
+      assert.notEqual(nextSession, sessionId);
+      const stale = await request('GET', '/api/stats', {
+        headers: { cookie: `dashboard_auth=${sessionId}` },
+      });
+      assert.equal(stale.status, 401);
+
+      process.env.DASHBOARD_LOGIN_MAX = '2';
+      resetDashboardLoginLimits();
+      assert.equal((await form('nope')).status, 401);
+      assert.equal((await form('nope')).status, 401);
+      const limited = await form('test-dashboard-token');
+      assert.equal(limited.status, 429);
+      assert.match(limited.body, /Too many sign-in attempts/);
+      assert.equal(cookieValue(limited.headers['set-cookie'], 'dashboard_auth'), '');
+    } finally {
+      if (previousMax === undefined) delete process.env.DASHBOARD_LOGIN_MAX;
+      else process.env.DASHBOARD_LOGIN_MAX = previousMax;
+      resetDashboardLoginLimits();
+    }
   });
 });

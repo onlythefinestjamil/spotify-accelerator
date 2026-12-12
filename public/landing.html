@@ -137,11 +137,9 @@
         for (const t of tracks.slice(0, 12)) {
           const card = document.createElement('div');
           card.className = 'track-card';
-          const popularity = Math.max(0, Math.min(100, Number(t.popularity) || 0));
           card.innerHTML = `
             <div class="track-name">${escapeHtml(t.track_name)}</div>
             <div class="track-meta">
-              <span>Popularity: ${popularity}/100</span>
               <span>${escapeHtml(t.release_date || '')}</span>
             </div>
           `;

@@ -26,6 +26,10 @@ async function getAccessToken(api, store) {
   throw new Error('All refresh tokens failed');
 }
 
+function recordOutcome(store, userId, trackId, status, error) {
+  store.recordSaveEvent(userId, trackId, status, error);
+}
+
 async function runAutoSave(overrides = {}) {
   const api = overrides.spotify || spotify;
   const store = overrides.db || db;
@@ -38,12 +42,7 @@ async function runAutoSave(overrides = {}) {
 
   if (newTracks.length === 0) {
     console.log('[auto-save] no new tracks found');
-    const trackIds = allTracks.map((track) => track.id);
-    if (trackIds.length > 0) {
-      const popularityData = await api.getTracksPopularity(accessToken, trackIds);
-      for (const row of popularityData) store.recordPopularity(row.id, row.popularity);
-    }
-    return { newTracks: 0, saved: 0 };
+    return { newTracks: 0, saved: 0, failed: 0 };
   }
 
   console.log(`[auto-save] found ${newTracks.length} new track(s)`);
@@ -51,45 +50,47 @@ async function runAutoSave(overrides = {}) {
   for (const track of newTracks) store.upsertTrack(track);
 
   const users = store.getAllUsers();
-  let savedCount = 0;
+  let saved = 0;
+  let failed = 0;
 
   for (const user of users) {
     try {
       const userAccessToken = await accessTokenForUser(user, api, store);
       if (!userAccessToken) {
-        console.warn(`[auto-save] no refresh token for user ${user.spotify_id}, skipping`);
+        console.warn(`[auto-save] no refresh token for user ${user.spotify_id}; recording failed saves`);
+        for (const track of newTracks) {
+          recordOutcome(store, user.id, track.id, 'failed', 'no_refresh_token');
+          failed += 1;
+        }
         continue;
       }
 
       const result = await api.saveTracks(userAccessToken, newTracks.map((track) => track.id));
-      const failedSet = new Set(result.failedIds || []);
+      const outcome = spotify.partitionSaveIds(newTracks.map((track) => track.id), result);
+      const failedSet = new Set(outcome.failedIds);
       for (const track of newTracks) {
         if (failedSet.has(track.id)) {
-          store.recordSaveEvent(user.id, track.id, 'failed', 'spotify_rejected');
+          recordOutcome(store, user.id, track.id, 'failed', 'spotify_rejected');
+          failed += 1;
         } else {
-          store.recordSaveEvent(user.id, track.id, 'success', null);
+          recordOutcome(store, user.id, track.id, 'success', null);
+          saved += 1;
         }
       }
 
-      store.updateUserLastAutoSave(user.id);
-      savedCount += 1;
-      console.log(`[auto-save] saved ${result.savedIds.length} track(s) for user ${user.spotify_id}`);
+      if (outcome.savedIds.length > 0) store.updateUserLastAutoSave(user.id);
+      console.log(`[auto-save] user ${user.spotify_id}: ${outcome.savedIds.length} saved, ${outcome.failedIds.length} failed`);
     } catch (err) {
       console.error(`[auto-save] failed for user ${user.spotify_id}:`, err.response?.data?.error || err.message);
       for (const track of newTracks) {
-        store.recordSaveEvent(user.id, track.id, 'failed', 'save_failed');
+        recordOutcome(store, user.id, track.id, 'failed', 'save_failed');
+        failed += 1;
       }
     }
   }
 
-  const trackIds = allTracks.map((track) => track.id);
-  if (trackIds.length > 0) {
-    const popularityData = await api.getTracksPopularity(accessToken, trackIds);
-    for (const row of popularityData) store.recordPopularity(row.id, row.popularity);
-  }
-
-  console.log(`[auto-save] complete: ${newTracks.length} new track(s), saved to ${savedCount} user(s)`);
-  return { newTracks: newTracks.length, saved: savedCount };
+  console.log(`[auto-save] complete: ${newTracks.length} new track(s), ${saved} saved, ${failed} failed`);
+  return { newTracks: newTracks.length, saved, failed };
 }
 
 module.exports = { runAutoSave };

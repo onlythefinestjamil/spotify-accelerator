@@ -81,7 +81,7 @@ function migrate() {
       spotify_id TEXT UNIQUE NOT NULL,
       display_name TEXT,
       email TEXT,
-      refresh_token_enc TEXT NOT NULL,
+      refresh_token_enc TEXT,
       country TEXT,
       product TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -137,13 +137,69 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_saved_tracks_release ON saved_tracks(release_date);
     CREATE INDEX IF NOT EXISTS idx_save_events_user ON save_events(user_id);
     CREATE INDEX IF NOT EXISTS idx_popularity_track ON popularity_snapshots(track_id);
+
+    CREATE TABLE IF NOT EXISTS dashboard_sessions (
+      token_hash TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   const userColumns = db.prepare('PRAGMA table_info(users)').all();
   if (!userColumns.some((column) => column.name === 'session_token_hash')) {
     db.exec('ALTER TABLE users ADD COLUMN session_token_hash TEXT');
   }
+  relaxUserColumns();
   console.log('[db] migration complete');
+}
+
+// Older databases required a refresh token and stored email, country, and
+// product. Those profile fields are no longer returned by Spotify, and a
+// missing refresh token must not abort OAuth. Rebuild once so the token
+// column can be null, and clear the removed profile fields.
+function relaxUserColumns() {
+  const columns = db.prepare('PRAGMA table_info(users)').all();
+  const token = columns.find((column) => column.name === 'refresh_token_enc');
+  if (!token || token.notnull === 0) {
+    db.exec('UPDATE users SET email = NULL, country = NULL, product = NULL');
+    return;
+  }
+
+  const rebuild = db.transaction(() => {
+    db.exec(`
+      CREATE TABLE users_relaxed (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        spotify_id TEXT UNIQUE NOT NULL,
+        display_name TEXT,
+        email TEXT,
+        refresh_token_enc TEXT,
+        country TEXT,
+        product TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
+        last_auto_save DATETIME,
+        follower_count INTEGER DEFAULT 0,
+        session_token_hash TEXT
+      );
+      INSERT INTO users_relaxed (
+        id, spotify_id, display_name, email, refresh_token_enc, country, product,
+        created_at, last_seen, last_auto_save, follower_count, session_token_hash
+      )
+      SELECT
+        id, spotify_id, display_name, NULL, refresh_token_enc, NULL, NULL,
+        created_at, last_seen, last_auto_save, follower_count, session_token_hash
+      FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_relaxed RENAME TO users;
+    `);
+  });
+
+  db.pragma('foreign_keys = OFF');
+  try {
+    rebuild();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
 }
 
 migrate();
@@ -157,26 +213,40 @@ module.exports = {
   decrypt,
 
   // ---- Users ----
-  upsertUser(spotifyId, { displayName, email, refreshToken, country, product }) {
-    const enc = encrypt(refreshToken);
+  upsertUser(spotifyId, { displayName, refreshToken } = {}) {
+    const enc = typeof refreshToken === 'string' && refreshToken.length > 0
+      ? encrypt(refreshToken)
+      : null;
     const existing = db.prepare('SELECT id FROM users WHERE spotify_id = ?').get(spotifyId);
     if (existing) {
-      db.prepare(`
-        UPDATE users SET
-          display_name = COALESCE(?, display_name),
-          email = COALESCE(?, email),
-          refresh_token_enc = ?,
-          country = COALESCE(?, country),
-          product = COALESCE(?, product),
-          last_seen = CURRENT_TIMESTAMP
-        WHERE spotify_id = ?
-      `).run(displayName, email, enc, country, product, spotifyId);
+      if (enc) {
+        db.prepare(`
+          UPDATE users SET
+            display_name = COALESCE(?, display_name),
+            email = NULL,
+            refresh_token_enc = ?,
+            country = NULL,
+            product = NULL,
+            last_seen = CURRENT_TIMESTAMP
+          WHERE spotify_id = ?
+        `).run(displayName || null, enc, spotifyId);
+      } else {
+        db.prepare(`
+          UPDATE users SET
+            display_name = COALESCE(?, display_name),
+            email = NULL,
+            country = NULL,
+            product = NULL,
+            last_seen = CURRENT_TIMESTAMP
+          WHERE spotify_id = ?
+        `).run(displayName || null, spotifyId);
+      }
       return existing.id;
     }
     const result = db.prepare(`
       INSERT INTO users (spotify_id, display_name, email, refresh_token_enc, country, product)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(spotifyId, displayName, email, enc, country, product);
+      VALUES (?, ?, NULL, ?, NULL, NULL)
+    `).run(spotifyId, displayName || null, enc);
     return result.lastInsertRowid;
   },
 
@@ -193,7 +263,7 @@ module.exports = {
   },
 
   getAllUsers() {
-    return db.prepare('SELECT id, spotify_id, display_name, email, country, product, created_at, last_seen, last_auto_save FROM users').all();
+    return db.prepare('SELECT id, spotify_id, display_name, created_at, last_seen, last_auto_save FROM users').all();
   },
 
   getUserIdCount() {
@@ -235,6 +305,27 @@ module.exports = {
     return db.prepare(
       'SELECT id, spotify_id FROM users WHERE session_token_hash = ?',
     ).get(hash) || null;
+  },
+
+  // One dashboard session. A new login replaces the previous cookie.
+  // The cookie value is random. The raw DASHBOARD_TOKEN is not stored.
+  createDashboardSession(ttlMs = 12 * 60 * 60 * 1000) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    const expiresAt = Date.now() + ttlMs;
+    const replace = db.transaction(() => {
+      db.prepare('DELETE FROM dashboard_sessions').run();
+      db.prepare('INSERT INTO dashboard_sessions (token_hash, expires_at) VALUES (?, ?)').run(hash, expiresAt);
+    });
+    replace();
+    return token;
+  },
+
+  dashboardSessionValid(token) {
+    if (!token || typeof token !== 'string') return false;
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    const row = db.prepare('SELECT expires_at FROM dashboard_sessions WHERE token_hash = ?').get(hash);
+    return Boolean(row && Number(row.expires_at) > Date.now());
   },
 
   // ---- Tracks ----
@@ -339,11 +430,11 @@ module.exports = {
     const trackCount = db.prepare('SELECT COUNT(*) as count FROM saved_tracks').get().count;
     const saves = this.getSaveEventStats();
     const topTracks = db.prepare(`
-      SELECT track_id, track_name, popularity, release_date, duration_ms
-      FROM saved_tracks ORDER BY popularity DESC LIMIT 10
+      SELECT track_id, track_name, release_date, duration_ms
+      FROM saved_tracks ORDER BY release_date DESC LIMIT 10
     `).all();
     const recentUsers = db.prepare(`
-      SELECT display_name, country, product, created_at
+      SELECT display_name, created_at
       FROM users ORDER BY created_at DESC LIMIT 10
     `).all();
     const alertCount = db.prepare('SELECT COUNT(*) as count FROM alerts WHERE notified = 0').get().count;

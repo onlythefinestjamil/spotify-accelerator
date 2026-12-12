@@ -5,8 +5,8 @@
  *  1. Fans authorize Spotify (follow + save tracks)
  *  2. Refresh tokens stored encrypted in SQLite
  *  3. Daily cron auto-saves new releases until the fan deletes their connection
- *  4. Monitors popularity scores for algorithmic trigger alerts
- *  5. Private dashboard shows stream growth + stats
+ *  4. Popularity alerts stay off (Spotify removed the popularity field)
+ *  5. Private dashboard shows save stats. The login cookie is a random session id
  *  6. Funnels to artist app, website, shop, memberships
  */
 const express = require('express');
@@ -24,6 +24,51 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const ARTIST_NAME = process.env.ARTIST_NAME || 'Juke The Movement';
+const DASHBOARD_SESSION_MS = 12 * 60 * 60 * 1000;
+
+// Nginx on the droplet proxies from loopback and sets X-Real-IP.
+app.set('trust proxy', 'loopback');
+
+const loginAttempts = new Map();
+
+function loginLimit() {
+  const n = Number(process.env.DASHBOARD_LOGIN_MAX || 8);
+  if (!Number.isFinite(n) || n < 1) return 8;
+  return Math.floor(n);
+}
+
+function loginWindowMs() {
+  const n = Number(process.env.DASHBOARD_LOGIN_WINDOW_MS || 15 * 60 * 1000);
+  if (!Number.isFinite(n) || n < 1000) return 15 * 60 * 1000;
+  return Math.floor(n);
+}
+
+function loginKey(req) {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function loginBlocked(key) {
+  const now = Date.now();
+  for (const [ip, entry] of loginAttempts) {
+    if (entry.resetAt <= now) loginAttempts.delete(ip);
+  }
+  const entry = loginAttempts.get(key);
+  return Boolean(entry && entry.count >= loginLimit() && entry.resetAt > now);
+}
+
+function recordLoginFailure(key) {
+  const now = Date.now();
+  const entry = loginAttempts.get(key);
+  if (!entry || entry.resetAt <= now) {
+    loginAttempts.set(key, { count: 1, resetAt: now + loginWindowMs() });
+    return;
+  }
+  entry.count += 1;
+}
+
+function resetDashboardLoginLimits() {
+  loginAttempts.clear();
+}
 
 function getRedirectUri() {
   if (process.env.NODE_ENV === 'production') {
@@ -67,10 +112,10 @@ function dashboardAuthorized(req) {
   if (!expected) return false;
   const header = req.get('authorization') || '';
   const bearer = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (bearer && safeEqual(bearer, expected)) return true;
   const cookie = req.cookies.dashboard_auth || '';
-  const presented = bearer || cookie;
-  if (!presented) return false;
-  return safeEqual(presented, expected);
+  if (!cookie) return false;
+  return db.dashboardSessionValid(cookie);
 }
 
 function internalError(res, label, err) {
@@ -178,12 +223,12 @@ app.get('/callback', async (req, res) => {
       return res.redirect(`/account?deleted=${removed ? '1' : '0'}`);
     }
 
+    if (!refresh_token) {
+      console.warn('[oauth] Spotify did not return a refresh token. This save can still finish. Later auto-save is skipped unless a token is already stored.');
+    }
     const userId = db.upsertUser(me.id, {
       displayName: me.display_name || me.id,
-      email: me.email || null,
       refreshToken: refresh_token,
-      country: me.country || null,
-      product: me.product || null,
     });
     const sessionToken = db.createSession(userId);
 
@@ -205,14 +250,15 @@ app.get('/callback', async (req, res) => {
       for (const track of tracks) db.upsertTrack(track);
       if (tracks.length > 0) {
         const result = await spotify.saveTracks(access_token, tracks.map((track) => track.id));
-        const failedSet = new Set(result.failedIds);
+        const outcome = spotify.partitionSaveIds(tracks.map((track) => track.id), result);
+        const savedSet = new Set(outcome.savedIds);
         for (const track of tracks) {
-          if (failedSet.has(track.id)) {
-            db.recordSaveEvent(userId, track.id, 'failed', 'spotify_rejected');
-            failed += 1;
-          } else {
+          if (savedSet.has(track.id)) {
             db.recordSaveEvent(userId, track.id, 'success', null);
             saved += 1;
+          } else {
+            db.recordSaveEvent(userId, track.id, 'failed', 'spotify_rejected');
+            failed += 1;
           }
         }
       }
@@ -261,7 +307,7 @@ app.get('/dashboard', (req, res) => {
     return res.status(503).type('html').send(pages.renderDashboardDisabled());
   }
   if (!dashboardAuthorized(req)) {
-    return res.status(401).type('html').send(pages.renderDashboardLogin(false));
+    return res.status(401).type('html').send(pages.renderDashboardLogin());
   }
   return res.sendFile(path.join(__dirname, 'views', 'dashboard.html'));
 });
@@ -270,11 +316,18 @@ app.post('/dashboard/login', (req, res) => {
   if (!process.env.DASHBOARD_TOKEN) {
     return res.status(503).type('html').send(pages.renderDashboardDisabled());
   }
+  const key = loginKey(req);
+  if (loginBlocked(key)) {
+    return res.status(429).type('html').send(pages.renderDashboardLogin({ limited: true }));
+  }
   const presented = req.body && req.body.token ? String(req.body.token) : '';
   if (!safeEqual(presented, process.env.DASHBOARD_TOKEN)) {
-    return res.status(401).type('html').send(pages.renderDashboardLogin(true));
+    recordLoginFailure(key);
+    return res.status(401).type('html').send(pages.renderDashboardLogin({ rejected: true }));
   }
-  res.cookie('dashboard_auth', process.env.DASHBOARD_TOKEN, cookieOptions(12 * 60 * 60 * 1000));
+  loginAttempts.delete(key);
+  const sessionId = db.createDashboardSession(DASHBOARD_SESSION_MS);
+  res.cookie('dashboard_auth', sessionId, cookieOptions(DASHBOARD_SESSION_MS));
   return res.redirect('/dashboard');
 });
 
@@ -289,7 +342,16 @@ app.get('/api/stats', requireDashboard, (req, res) => {
 
 app.get('/api/tracks', (req, res) => {
   try {
-    res.json({ success: true, tracks: db.getAllTracks() });
+    const tracks = db.getAllTracks().map((track) => ({
+      track_id: track.track_id,
+      track_name: track.track_name,
+      track_uri: track.track_uri,
+      album_id: track.album_id,
+      release_date: track.release_date,
+      duration_ms: track.duration_ms,
+      first_seen_at: track.first_seen_at,
+    }));
+    res.json({ success: true, tracks });
   } catch (err) {
     internalError(res, 'api/tracks', err);
   }
@@ -325,4 +387,4 @@ if (require.main === module) {
   start();
 }
 
-module.exports = { app, getRedirectUri, start };
+module.exports = { app, getRedirectUri, start, resetDashboardLoginLimits };

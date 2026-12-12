@@ -35,6 +35,7 @@ function publicSite() {
     ),
     websiteUrl: safeUrl(process.env.WEBSITE_URL, 'https://jukethemovement.com'),
     shopUrl: safeUrl(process.env.SHOP_URL, 'https://shoponlythefinest.com'),
+    membershipUrl: safeUrl(process.env.MEMBERSHIP_URL, 'https://jukethemovement.com'),
     instagramUrl: safeUrl(process.env.INSTAGRAM_URL, 'https://www.instagram.com/jukethemovement'),
     tiktokUrl: safeUrl(process.env.TIKTOK_URL, 'https://www.tiktok.com/@jukethemovement'),
     youtubeUrl: safeUrl(process.env.YOUTUBE_URL, 'https://www.youtube.com/@jukethemovement'),
@@ -70,6 +71,10 @@ function siteCards(site) {
       <a href="${escapeHtml(site.playStoreUrl)}" class="funnel-card" target="_blank" rel="noopener">
         <h3>Download for Android</h3>
         <p>Google Play</p>
+      </a>
+      <a href="${escapeHtml(site.membershipUrl)}" class="funnel-card" target="_blank" rel="noopener">
+        <h3>Join Membership</h3>
+        <p>Locked In $14.99 · The Movement $24.99 · Premium $50 · Elite $100</p>
       </a>
       <a href="${escapeHtml(site.shopUrl)}" class="funnel-card" target="_blank" rel="noopener">
         <h3>Shop Only The Finest</h3>
@@ -146,7 +151,7 @@ function renderAccount({ state }) {
     <div class="hero-content">
       <h1 class="hero-title">Delete your data</h1>
       ${banner}
-      <p class="hero-subtitle">This removes your Spotify user id, display name, email, country, product, save history, and the encrypted refresh token from this server. It stops future auto-saves. It does not remove tracks already saved in the Spotify app.</p>
+      <p class="hero-subtitle">This removes your Spotify user id, display name, save history, and the encrypted refresh token from this server. It stops future auto-saves. It does not remove tracks already saved in the Spotify app. Email, country, and subscription plan are not stored.</p>
       <form method="POST" action="/account/delete" class="login-form">
         <button type="submit" class="btn-primary">Delete my stored Spotify connection</button>
       </form>
@@ -156,10 +161,12 @@ function renderAccount({ state }) {
   </div>`);
 }
 
-function renderDashboardLogin(rejected) {
-  const banner = rejected
-    ? '<p class="auth-error">That token was rejected. The dashboard was not opened.</p>'
-    : '';
+function renderDashboardLogin({ rejected = false, limited = false } = {}) {
+  const banner = limited
+    ? '<p class="auth-error">Too many sign-in attempts. Wait and try again. The dashboard was not opened.</p>'
+    : rejected
+      ? '<p class="auth-error">That token was rejected. The dashboard was not opened.</p>'
+      : '';
   return layout('Dashboard sign-in', `
   <div class="login-card">
     <h1 class="dashboard-title">Dashboard</h1>

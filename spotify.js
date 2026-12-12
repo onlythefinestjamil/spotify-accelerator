@@ -1,6 +1,10 @@
 /**
  * spotify.js — Spotify Web API client wrapper.
- * Handles OAuth token exchange, refresh, and all API calls.
+ * Handles OAuth token exchange, refresh, and library saves.
+ *
+ * February 2026: PUT /me/tracks and PUT /me/following were replaced by
+ * PUT /me/library (Spotify URIs, 40 per request). GET /tracks was removed.
+ * Track popularity and the user fields country, product, and email were removed.
  */
 const axios = require('axios');
 require('dotenv').config();
@@ -11,6 +15,14 @@ const ARTIST_ID = process.env.SPOTIFY_ARTIST_ID || '1dQXIw1Lu5KKCulsfnj0pn';
 
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const API_BASE = 'https://api.spotify.com/v1';
+const LIBRARY_BATCH_LIMIT = 40;
+
+// Tracks need user-library-modify. Artist URIs need user-follow-modify.
+// user-read-email and user-read-private only unlocked fields Spotify removed.
+const OAUTH_SCOPES = [
+  'user-library-modify',
+  'user-follow-modify',
+];
 
 // ---------------------------------------------------------------------------
 // Token management
@@ -44,26 +56,8 @@ async function refreshAccessToken(refreshToken) {
   return resp.data; // { access_token, expires_in, refresh_token?, scope, token_type }
 }
 
-// ---------------------------------------------------------------------------
-// Auth helpers
-// ---------------------------------------------------------------------------
-const OAUTH_SCOPES = [
-  'user-library-modify',
-  'user-follow-modify',
-  'user-read-private',
-  'user-read-email',
-];
-
 function spotifyMarket() {
   return process.env.SPOTIFY_MARKET || 'US';
-}
-
-function buildFollowRequest(artistId) {
-  return {
-    url: `${API_BASE}/me/following`,
-    params: { type: 'artist', ids: artistId },
-    data: null,
-  };
 }
 
 function resolveNextUrl(next) {
@@ -98,15 +92,21 @@ function dedupeTracks(tracks) {
   return unique;
 }
 
-function withPopularity(tracks, popularityRows) {
-  const byId = new Map();
-  for (const row of popularityRows || []) {
-    if (row && row.id) byId.set(row.id, row.popularity || 0);
+function spotifyUri(value, type) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  if (text.startsWith('spotify:')) return text;
+  return `spotify:${type}:${text}`;
+}
+
+function spotifyId(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  if (text.startsWith('spotify:')) {
+    const parts = text.split(':');
+    return parts[parts.length - 1] || null;
   }
-  return tracks.map((track) => ({
-    ...track,
-    popularity: byId.has(track.id) ? byId.get(track.id) : (track.popularity || 0),
-  }));
+  return text;
 }
 
 function getAuthorizationUrl(state, redirectUri) {
@@ -131,52 +131,58 @@ async function getMe(accessToken) {
   return resp.data;
 }
 
-async function followArtist(accessToken, artistId) {
-  const req = buildFollowRequest(artistId);
-  await axios.put(req.url, req.data, {
-    params: req.params,
+async function putLibrary(accessToken, uris, http = axios) {
+  await http.put(`${API_BASE}/me/library`, undefined, {
+    params: { uris: uris.join(',') },
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 }
 
-async function putTrackBatch(accessToken, batch) {
-  await axios.put(
-    `${API_BASE}/me/tracks`,
-    { ids: batch },
-    { headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' } },
-  );
+async function followArtist(accessToken, artistId, http = axios) {
+  const uri = spotifyUri(artistId, 'artist');
+  if (!uri) throw new Error('artist id is required');
+  await putLibrary(accessToken, [uri], http);
 }
 
-async function saveTracks(accessToken, trackIds) {
-  // Spotify accepts up to 50 track IDs per request. One rejected id fails the
-  // whole batch, so a failed batch is retried one track at a time.
-  const ids = [...new Set((trackIds || []).filter(Boolean))];
+async function saveTracks(accessToken, trackIds, http = axios) {
+  // One rejected URI fails the whole request. Do not retry each id: a dead
+  // endpoint would turn one batch into dozens of failing calls.
+  const ids = [...new Set((trackIds || []).map(spotifyId).filter(Boolean))];
   const savedIds = [];
   const failedIds = [];
-  for (let i = 0; i < ids.length; i += 50) {
-    const batch = ids.slice(i, i + 50);
+  for (let i = 0; i < ids.length; i += LIBRARY_BATCH_LIMIT) {
+    const batch = ids.slice(i, i + LIBRARY_BATCH_LIMIT);
     try {
-      await putTrackBatch(accessToken, batch);
+      await putLibrary(accessToken, batch.map((id) => `spotify:track:${id}`), http);
       savedIds.push(...batch);
     } catch (err) {
-      console.error('[spotify] save batch failed, retrying tracks individually:', err.response?.data || err.message);
-      for (const id of batch) {
-        try {
-          await putTrackBatch(accessToken, [id]);
-          savedIds.push(id);
-        } catch (oneErr) {
-          console.error('[spotify] save track failed:', oneErr.response?.data || oneErr.message);
-          failedIds.push(id);
-        }
-      }
+      console.error('[spotify] PUT /me/library failed:', err.response?.status || err.message);
+      failedIds.push(...batch);
     }
   }
   return { savedIds, failedIds };
 }
 
 /**
+ * Confirmed saves are only ids Spotify accepted. Anything else is a failure,
+ * including a result that names neither list.
+ */
+function partitionSaveIds(trackIds, result) {
+  const savedSet = new Set((result && result.savedIds) || []);
+  const failedSet = new Set((result && result.failedIds) || []);
+  const savedIds = [];
+  const failedIds = [];
+  for (const id of trackIds || []) {
+    if (savedSet.has(id) && !failedSet.has(id)) savedIds.push(id);
+    else failedIds.push(id);
+  }
+  return { savedIds, failedIds };
+}
+
+/**
  * Get ALL albums/singles for the artist, then fetch all tracks from each.
- * Returns array of track objects: { id, name, uri, album_id, release_date, popularity, duration_ms }
+ * Returns { id, name, uri, album_id, release_date, duration_ms }.
+ * Album paging still uses GET /artists/{id}/albums and GET /albums/{id}/tracks.
  */
 async function getArtistTracks(accessToken, artistId) {
   const market = spotifyMarket();
@@ -188,7 +194,6 @@ async function getArtistTracks(accessToken, artistId) {
     url = resolveNextUrl(resp.data.next);
   }
 
-  // Album track objects do not include popularity. Fill that in from /tracks.
   const allTracks = [];
   for (const album of albums) {
     let tUrl = `${API_BASE}/albums/${encodeURIComponent(album.id)}/tracks?limit=50&market=${encodeURIComponent(market)}`;
@@ -201,7 +206,6 @@ async function getArtistTracks(accessToken, artistId) {
           uri: t.uri,
           album_id: album.id,
           release_date: album.release_date,
-          popularity: 0,
           duration_ms: t.duration_ms,
         });
       }
@@ -209,65 +213,7 @@ async function getArtistTracks(accessToken, artistId) {
     }
   }
 
-  const unique = dedupeTracks(allTracks);
-  if (unique.length === 0) return unique;
-  try {
-    const popularity = await getTracksPopularity(accessToken, unique.map((track) => track.id));
-    return withPopularity(unique, popularity);
-  } catch (err) {
-    console.error('[spotify] track popularity lookup failed:', err.response?.data || err.message);
-    return unique;
-  }
-}
-
-/**
- * Fetch current popularity for all artist tracks via the tracks endpoint.
- */
-async function getTracksPopularity(accessToken, trackIds) {
-  const results = [];
-  for (let i = 0; i < trackIds.length; i += 50) {
-    const batch = trackIds.slice(i, i + 50);
-    const resp = await axios.get(`${API_BASE}/tracks`, {
-      params: { ids: batch.join(','), market: 'US' },
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    for (const t of resp.data.tracks) {
-      if (t) results.push({ id: t.id, name: t.name, popularity: t.popularity || 0 });
-    }
-  }
-  return results;
-}
-
-/**
- * Get artist statistics: monthly listeners, followers, top cities, etc.
- * Uses the artist endpoint + web scrape fallback for monthly listeners.
- */
-async function getArtistStats(accessToken, artistId) {
-  const resp = await axios.get(`${API_BASE}/artists/${artistId}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const artist = resp.data;
-
-  // Top tracks for additional context
-  const topResp = await axios.get(`${API_BASE}/artists/${artistId}/top-tracks`, {
-    params: { market: 'US' },
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-
-  return {
-    name: artist.name,
-    followers: artist.followers?.total || 0,
-    genres: artist.genres || [],
-    images: artist.images || [],
-    topTracks: topResp.data.tracks?.map((t) => ({
-      id: t.id,
-      name: t.name,
-      popularity: t.popularity,
-      duration_ms: t.duration_ms,
-      album: t.album?.name,
-      image: t.album?.images?.[0]?.url,
-    })) || [],
-  };
+  return dedupeTracks(allTracks);
 }
 
 module.exports = {
@@ -277,14 +223,13 @@ module.exports = {
   getMe,
   followArtist,
   saveTracks,
+  partitionSaveIds,
   getArtistTracks,
-  getTracksPopularity,
-  getArtistStats,
-  buildFollowRequest,
   resolveNextUrl,
   buildArtistAlbumsUrl,
   dedupeTracks,
-  withPopularity,
+  spotifyUri,
   OAUTH_SCOPES,
   ARTIST_ID,
+  LIBRARY_BATCH_LIMIT,
 };

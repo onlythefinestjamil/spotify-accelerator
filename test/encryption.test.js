@@ -46,6 +46,10 @@ describe('encryption key fails closed', () => {
       product: 'premium',
     });
     assert.equal(db.getRefreshToken(userId), 'refresh-original');
+    const profile = db.db.prepare('SELECT email, country, product FROM users WHERE id = ?').get(userId);
+    assert.equal(profile.email, null);
+    assert.equal(profile.country, null);
+    assert.equal(profile.product, null);
 
     assert.equal(db.decrypt('not-a-token'), null);
     assert.equal(db.decrypt(null), null);
@@ -59,10 +63,7 @@ describe('encryption key fails closed', () => {
   it('replaces a stored refresh token and deletes the user with their saves', () => {
     const userId = db.upsertUser('fan-2', {
       displayName: 'Other',
-      email: null,
       refreshToken: 'refresh-old',
-      country: 'US',
-      product: 'free',
     });
     db.upsertTrack({
       id: 'track-1',
@@ -84,6 +85,22 @@ describe('encryption key fails closed', () => {
     assert.equal(events.count, 0);
   });
 
+  it('keeps OAuth from crashing when the refresh token is missing', () => {
+    const userId = db.upsertUser('fan-no-refresh', {
+      displayName: 'No Refresh',
+      refreshToken: undefined,
+    });
+    assert.equal(db.getRefreshToken(userId), null);
+    assert.doesNotThrow(() => db.upsertUser('fan-no-refresh', {
+      displayName: 'Still Here',
+      refreshToken: null,
+    }));
+    assert.equal(db.getRefreshToken(userId), null);
+
+    const kept = db.upsertUser('fan-1', { displayName: 'Fan', refreshToken: '' });
+    assert.equal(db.getRefreshToken(kept), 'refresh-original');
+  });
+
   it('rejects a save event whose user does not exist', () => {
     db.upsertTrack({
       id: 'track-fk',
@@ -95,6 +112,86 @@ describe('encryption key fails closed', () => {
       duration_ms: 1000,
     });
     assert.throws(() => db.recordSaveEvent(999999, 'track-fk', 'failed', 'nope'));
+  });
+
+  it('relaxes an older users table that required a refresh token', () => {
+    const oldPath = path.join(dataDir, 'old.db');
+    const script = `
+      const Database = require('better-sqlite3');
+      const db = new Database(process.env.OLD_DB);
+      db.exec(\`
+        CREATE TABLE users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          spotify_id TEXT UNIQUE NOT NULL,
+          display_name TEXT,
+          email TEXT,
+          refresh_token_enc TEXT NOT NULL,
+          country TEXT,
+          product TEXT,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
+          last_auto_save DATETIME,
+          follower_count INTEGER DEFAULT 0
+        );
+        INSERT INTO users (spotify_id, display_name, email, refresh_token_enc, country, product)
+        VALUES ('old-fan', 'Old', 'old@example.com', 'iv:data:tag', 'US', 'premium');
+        CREATE TABLE saved_tracks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          track_id TEXT NOT NULL,
+          track_name TEXT,
+          track_uri TEXT NOT NULL,
+          album_id TEXT,
+          release_date TEXT,
+          popularity INTEGER DEFAULT 0,
+          duration_ms INTEGER,
+          first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          last_checked DATETIME DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(track_id)
+        );
+        INSERT INTO saved_tracks (track_id, track_name, track_uri, release_date)
+        VALUES ('t-old', 'Old Song', 'spotify:track:t-old', '2026-01-01');
+        CREATE TABLE save_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL,
+          track_id TEXT NOT NULL,
+          saved_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          status TEXT DEFAULT 'pending',
+          error TEXT,
+          FOREIGN KEY (user_id) REFERENCES users(id),
+          FOREIGN KEY (track_id) REFERENCES saved_tracks(track_id)
+        );
+        INSERT INTO save_events (user_id, track_id, status) VALUES (1, 't-old', 'success');
+      \`);
+      db.close();
+    `;
+    const created = spawnSync(process.execPath, ['-e', script], {
+      cwd: ROOT,
+      env: { ...process.env, OLD_DB: oldPath },
+      encoding: 'utf8',
+    });
+    assert.equal(created.status, 0, created.stderr);
+
+    const migrated = spawnSync(process.execPath, ['-e', `
+      const db = require('./db');
+      const token = db.db.prepare("PRAGMA table_info(users)").all().find((column) => column.name === 'refresh_token_enc');
+      const row = db.db.prepare('SELECT email, country, product, refresh_token_enc FROM users WHERE spotify_id = ?').get('old-fan');
+      const event = db.db.prepare('SELECT status FROM save_events WHERE track_id = ?').get('t-old');
+      process.stdout.write('\\n__RESULT__' + JSON.stringify({ notnull: token.notnull, row, event }));
+      db.db.close();
+    `], {
+      cwd: ROOT,
+      env: { ...process.env, DB_PATH: oldPath, TOKEN_ENCRYPTION_KEY: 'ab'.repeat(32) },
+      encoding: 'utf8',
+    });
+    assert.equal(migrated.status, 0, migrated.stderr);
+    const marker = migrated.stdout.split('__RESULT__').pop();
+    const payload = JSON.parse(marker);
+    assert.equal(payload.notnull, 0);
+    assert.equal(payload.row.email, null);
+    assert.equal(payload.row.country, null);
+    assert.equal(payload.row.product, null);
+    assert.equal(payload.row.refresh_token_enc, 'iv:data:tag');
+    assert.equal(payload.event.status, 'success');
   });
 
   after(() => {

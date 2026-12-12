@@ -1,14 +1,14 @@
 # Juke The Movement — Spotify Accelerator Platform
 
-A pre-save and auto-save web app that captures fans' Spotify authorization, follows the artist, and saves current tracks to their library. Later releases are saved until the fan deletes the connection at `/account`. Includes a popularity score monitor that triggers alerts when tracks hit algorithmic thresholds, and a private stream dashboard.
+A pre-save and auto-save web app that captures fans' Spotify authorization, follows the artist, and saves current tracks to their library. Later releases are saved until the fan deletes the connection at `/account`. Saves and follows use Spotify's library endpoint. Popularity alerts are off because Spotify removed that field. The dashboard is private.
 
 ## Features
 
 1. **Pre-Save Landing Page** — Fans authorize Spotify (follow + save all tracks)
 2. **OAuth Flow** — Stores encrypted refresh tokens in SQLite; immediately follows + saves
 3. **Auto-Save Until Disconnect** — Daily cron checks for new releases and saves them for fans who have not deleted their connection
-4. **Popularity Monitor** — Every 6h, pulls popularity scores; alerts when any track hits 20+
-5. **Private Dashboard** — Stats for fans, tracks, save events, alerts, and top tracks. Closed unless `DASHBOARD_TOKEN` is set
+4. **Popularity Monitor** — Off unless `POPULARITY_MONITOR=1`. Spotify removed track popularity, so the job does not call Spotify and does not send alerts
+5. **Private Dashboard** — Stats for fans, tracks, and save events. Closed unless `DASHBOARD_TOKEN` is set. The login cookie is a random session id
 6. **Funnel to Artist App + Website** — Success page routes to app, shop, memberships, socials
 
 ## Tech Stack
@@ -16,7 +16,7 @@ A pre-save and auto-save web app that captures fans' Spotify authorization, foll
 - **Node.js + Express** — backend server
 - **SQLite** (better-sqlite3) — encrypted token storage
 - **Spotify Web API** — OAuth 2.0 authorization code flow with refresh tokens
-- **node-cron** — scheduled auto-save + popularity monitoring
+- **node-cron** — scheduled auto-save. Node 20, 22, or 24 (`better-sqlite3` 12)
 - **PM2** — process management on the droplet
 - **Nginx + Let's Encrypt** — reverse proxy + SSL
 
@@ -97,7 +97,7 @@ certbot --nginx -d jukethemovement.com -d www.jukethemovement.com
 
 ### Pre-Save Flow
 1. Fan visits the landing page and clicks "Follow + Pre-Save on Spotify"
-2. Spotify OAuth authorization with scopes: `user-library-modify`, `user-follow-modify`, `user-read-private`, `user-read-email`
+2. Spotify OAuth authorization with scopes: `user-library-modify`, `user-follow-modify`
 3. After authorization:
    - Store encrypted refresh token in SQLite
    - Follow Juke The Movement on Spotify
@@ -111,17 +111,15 @@ certbot --nginx -d jukethemovement.com -d www.jukethemovement.com
 - Records save events for audit
 
 ### Popularity Monitor
-- Every 6 hours, pulls current popularity scores (0-100) for all Juke tracks
-- When any track hits **20+**: creates an alert
-- Alert signals it's time to scale Meta ads → push into Discover Weekly + Spotify Radio
-- Alerts visible on dashboard + optional webhook (Discord/slack)
+- Off by default. Set `POPULARITY_MONITOR=1` only after a replacement metric exists
+- Spotify removed track `popularity` and `GET /tracks` in February 2026, so this job does not call Spotify and does not send alerts
+- `ALERT_WEBHOOK_URL` is unused while the monitor is off
 
 ### Dashboard
-- Private at `/dashboard`. Set `DASHBOARD_TOKEN`. If it is unset, the page stays closed.
-- Shows: fan count, track count, save event stats, active alerts
-- Top tracks by popularity with visual bars
-- Recent pre-saves
-- Recent alerts log
+- Private at `/dashboard`. Set `DASHBOARD_TOKEN`. If it is unset, the page stays closed
+- Login is rate-limited. The cookie stores a random session id, not the dashboard token
+- Shows: fan count, track count, save event stats, catalogue, recent pre-saves
+- Does not show country, subscription plan, email, or popularity scores
 
 ## Spotify Developer App
 

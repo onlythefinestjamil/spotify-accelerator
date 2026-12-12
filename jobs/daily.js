@@ -1,7 +1,8 @@
 /**
  * jobs/daily.js — Manual runner for the cron jobs.
  * Usage: npm run cron:daily
- * Runs both auto-save and popularity monitor in sequence.
+ * Runs auto-save, then the popularity monitor (a no-op unless the flag is on,
+ * and still no Spotify call while popularity is removed).
  */
 const { runAutoSave } = require('./auto-save');
 const { runPopularityMonitor } = require('./popularity-monitor');
