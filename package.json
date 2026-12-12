@@ -8,7 +8,8 @@
     "dev": "node --watch server.js",
     "migrate": "node db.js migrate",
     "cron:daily": "node jobs/daily.js",
-    "deploy": "pm2 start ecosystem.config.js --env production"
+    "deploy": "pm2 start ecosystem.config.js --env production",
+    "test": "node --test"
   },
   "dependencies": {
     "express": "^4.21.0",

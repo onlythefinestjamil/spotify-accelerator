@@ -9,7 +9,21 @@ const fs = require('fs');
 require('dotenv').config();
 
 const DB_PATH = process.env.DB_PATH || './data/accelerator.db';
-const ENCRYPTION_KEY = process.env.TOKEN_ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
+
+// Fail closed. A missing key used to fall back to a new random key on every
+// boot, which made stored refresh tokens unreadable. A short key throws inside
+// AES-GCM. Refuse to start in either case.
+function assertEncryptionKey(value) {
+  const key = typeof value === 'string' ? value.trim() : '';
+  if (!/^[0-9a-fA-F]{64}$/.test(key)) {
+    throw new Error(
+      'TOKEN_ENCRYPTION_KEY must be a 64-character hex string (32 bytes). The server will not start with a missing, short, or randomly generated key. Generate one with: openssl rand -hex 32',
+    );
+  }
+  return key;
+}
+
+const ENCRYPTION_KEY = assertEncryptionKey(process.env.TOKEN_ENCRYPTION_KEY);
 
 // Ensure data directory exists
 const dbDir = path.dirname(DB_PATH);
@@ -19,6 +33,7 @@ if (dbDir && !fs.existsSync(dbDir)) {
 
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
 
 // ---------------------------------------------------------------------------
 // Encryption helpers — AES-256-GCM for refresh tokens at rest
@@ -37,17 +52,23 @@ function encrypt(text) {
 }
 
 function decrypt(encryptedString) {
-  const [ivHex, dataHex, tagHex] = encryptedString.split(':');
-  if (!ivHex || !dataHex || !tagHex) return null;
-  const decipher = crypto.createDecipheriv(
-    'aes-256-gcm',
-    Buffer.from(ENCRYPTION_KEY, 'hex'),
-    Buffer.from(ivHex, 'hex'),
-  );
-  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-  let decrypted = decipher.update(Buffer.from(dataHex, 'hex'));
-  decrypted = Buffer.concat([decrypted, decipher.final()]);
-  return decrypted.toString('utf8');
+  try {
+    if (typeof encryptedString !== 'string' || !encryptedString) return null;
+    const [ivHex, dataHex, tagHex] = encryptedString.split(':');
+    if (!ivHex || !dataHex || !tagHex) return null;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      Buffer.from(ENCRYPTION_KEY, 'hex'),
+      Buffer.from(ivHex, 'hex'),
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    let decrypted = decipher.update(Buffer.from(dataHex, 'hex'));
+    decrypted = Buffer.concat([decrypted, decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch (err) {
+    console.error('[db] refresh token could not be decrypted');
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -177,6 +198,24 @@ module.exports = {
     db.prepare('UPDATE users SET last_auto_save = CURRENT_TIMESTAMP WHERE id = ?').run(userId);
   },
 
+  updateRefreshToken(userId, refreshToken) {
+    if (!refreshToken) return false;
+    const enc = encrypt(refreshToken);
+    const result = db.prepare('UPDATE users SET refresh_token_enc = ? WHERE id = ?').run(enc, userId);
+    return result.changes > 0;
+  },
+
+  deleteUserBySpotifyId(spotifyId) {
+    const user = db.prepare('SELECT id FROM users WHERE spotify_id = ?').get(spotifyId);
+    if (!user) return false;
+    const remove = db.transaction((id) => {
+      db.prepare('DELETE FROM save_events WHERE user_id = ?').run(id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    });
+    remove(user.id);
+    return true;
+  },
+
   // ---- Tracks ----
   upsertTrack(track) {
     db.prepare(`
@@ -264,6 +303,13 @@ module.exports = {
 
   getRecentAlerts(limit = 20) {
     return db.prepare('SELECT * FROM alerts ORDER BY triggered_at DESC LIMIT ?').all(limit);
+  },
+
+  hasAlert(trackId, alertType) {
+    const row = db.prepare(
+      'SELECT id FROM alerts WHERE track_id = ? AND alert_type = ? LIMIT 1',
+    ).get(trackId, alertType);
+    return Boolean(row);
   },
 
   // ---- Dashboard stats ----
