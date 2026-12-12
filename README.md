@@ -37,13 +37,14 @@ The process exits if a required value is missing or a value has the wrong shape.
 
 ```bash
 npm test
+npm run test:e2e
 npm run test:coverage
 npm run lint
 npm run check
 npm audit
 ```
 
-`npm test` is the Node test runner. Spotify is mocked. `npm run test:coverage` prints line, branch, and function coverage and fails if line coverage drops below 90%. `npm run check` is a syntax check. CI runs coverage, lint, the syntax check, and `npm audit` on Node 20, 22, and 24.
+`npm test` is the Node test runner. Spotify is mocked. `npm run test:e2e` loads the pages in Chromium under the production content security policy. `npm run test:coverage` prints line, branch, and function coverage and fails if line coverage drops below 90%. `npm run check` is a syntax check. CI runs the browser suite, coverage, lint, the syntax check, and `npm audit` on Node 20, 22, and 24.
 
 `npm run smoke` is a manual live check. It is not part of CI. See [docs/smoke-test.md](docs/smoke-test.md).
 
@@ -54,6 +55,10 @@ Key rotation, restoring a backup, and a Spotify outage are in [docs/ops.md](docs
 ## Backup
 
 `npm run backup` copies the SQLite file with the online backup API. It is not scheduled. See [docs/backup.md](docs/backup.md).
+
+Startup does not delete old columns or old profile fields. After you stop the server, `npm run migrate:clear-profile` and `npm run migrate:drop-popularity` each copy the database and then apply that change. See [docs/ops.md](docs/ops.md).
+
+`SAVE_EVENT_RETENTION_DAYS` is unset by default, so save history stays until the fan deletes the account. Set a number of days to remove older save events only.
 
 ## What the pages do
 

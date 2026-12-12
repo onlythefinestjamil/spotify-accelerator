@@ -23,10 +23,10 @@ Second pass (Spotify's February 2026 Web API changelog, checked against the curr
 
 - Follow and save use `PUT /me/library` with Spotify URIs. Tracks use `user-library-modify`. The artist URI uses `user-follow-modify`. A request holds at most 40 URIs. A failed batch is not retried one track at a time.
 - Catalogue reads stay on `GET /artists/{id}/albums` and `GET /albums/{id}/tracks`. Nothing calls `GET /tracks`, `PUT /me/tracks`, `PUT /me/following`, or `GET /artists/{id}/top-tracks`.
-- OAuth scopes are `user-library-modify` and `user-follow-modify`. `user-read-email` and `user-read-private` are not requested. Email, country, and subscription plan are not stored. Startup clears those columns on existing rows.
+- OAuth scopes are `user-library-modify` and `user-follow-modify`. `user-read-email` and `user-read-private` are not requested. Email, country, and subscription plan are not stored on new writes. Clearing rows already in the database is `npm run migrate:clear-profile`, which copies the database first. Startup does not clear them.
 - A missing refresh token does not crash the callback. If a token is already stored, it is kept. A new fan with no refresh token is stored, the current save still runs with the access token, and later auto-save skips that fan.
 - Auto-save returns track-level `saved` and `failed` counts. A rejected save, a thrown library call, and a fan with no refresh token each write a `failed` save event. A track is counted saved only when Spotify accepted that id.
-- The popularity monitor is off unless `POPULARITY_MONITOR` is `1`, `true`, `yes`, or `on`. Turning it on still does not call Spotify, because the popularity field and `GET /tracks` were removed. The dashboard catalogue has no popularity column and does not show country or plan. The public catalogue does not return popularity.
+- The popularity monitor was added behind a flag and later removed. Spotify removed track popularity and `GET /tracks`. The dashboard catalogue has no popularity column and does not show country or plan. The public catalogue does not return popularity. Leftover `POPULARITY_MONITOR` and `ALERT_WEBHOOK_URL` values are ignored.
 - Dashboard login allows 8 failures per 15 minutes per IP (`DASHBOARD_LOGIN_MAX`, `DASHBOARD_LOGIN_WINDOW_MS`). The cookie is a random session id. The raw `DASHBOARD_TOKEN` is not stored in the cookie. `Authorization: Bearer <DASHBOARD_TOKEN>` still opens the API. A new login replaces the previous session.
 - The success page again includes the Join Membership card (Locked In $14.99, The Movement $24.99, Premium $50, Elite $100), linking to `MEMBERSHIP_URL` or `https://jukethemovement.com`.
 - `better-sqlite3` is 12.11.1, which installs on Node 20, 22, and 24. `engines` is `20.x || 22.x || 24.x`. CI runs those three versions. `npm audit` reports 0 vulnerabilities.
@@ -58,9 +58,16 @@ Fourth pass:
 - `form-action 'self'` stays. Delete and dashboard login post to this origin. Spotify sign-in is a redirect, not a form post. Headless Chrome, on the production CSP including `upgrade-insecure-requests`, loaded landing, success, privacy, account, dashboard login, and the dashboard. It submitted delete and login and followed the pre-save link to `accounts.spotify.com`. The console had no Content-Security-Policy violations. The dashboard login document is HTTP 401 until the token is accepted, which Chrome logs as a failed resource load. That is not a CSP error.
 - `deploy/nginx.conf` no longer sends `X-Frame-Options SAMEORIGIN` or `X-XSS-Protection 1`. The app sends `DENY` and `0`. Nginx still sends HSTS and `nosniff`.
 - `public/og.png` is 1200 by 630. It is a green circle and the words Juke The Movement. No outside artwork.
-- The popularity monitor, `POPULARITY_MONITOR`, and `ALERT_WEBHOOK_URL` are removed. Startup drops the `popularity` column and the `popularity_snapshots` table. Users, refresh tokens, and save events are kept. Historical alert rows are still readable. This can come back if Jamil picks a replacement metric.
+- The popularity monitor, `POPULARITY_MONITOR`, and `ALERT_WEBHOOK_URL` are removed from the running app. Startup leaves the old column and snapshot table in place and ignores them. `npm run migrate:drop-popularity` removes them after a backup. Historical alert rows are still readable. This can come back if Jamil picks a replacement metric.
 - `/health` returns `status: error` with no path or exception text when SQLite cannot be read.
 - Dependabot watches npm and GitHub Actions weekly. `SECURITY.md` uses the same TODO contact as the privacy page. `docs/ops.md` covers key rotation, restoring a backup, and a Spotify outage. `scripts/rotate-token-key.js` rewrites tokens and does not print them.
+
+Fifth pass:
+
+- Startup does not drop the popularity column, drop `popularity_snapshots`, rebuild `users`, or clear email, country, and plan. It still creates missing tables and can add `session_token_hash`.
+- `npm run migrate:drop-popularity` and `npm run migrate:clear-profile` each copy the database first and stop if the copy fails. A test checks that the fan, the refresh token, and the save event survive, and that the backup still has the old email and popularity column.
+- `SAVE_EVENT_RETENTION_DAYS` is unset by default. A number of days removes only older `save_events` on the daily job. The privacy page says which rule is active. Fans and refresh tokens are not removed.
+- CI runs a Playwright Chromium suite (`npm run test:e2e`) against the production content security policy. It fails on a policy violation in the console, submits delete and dashboard login, and blocks any request to Spotify.
 
 ## How to verify
 
@@ -70,10 +77,11 @@ npm test
 npm run test:coverage
 npm run lint
 npm run check
+npm run test:e2e
 npm audit
 ```
 
-`npm test` is 65 passing tests. They mock `PUT /me/library`, the full authorize-then-save-then-delete path, a short GCM tag, a missing CSRF token, the development-mode 403, shutdown drain, a quiet health failure, key rotation, and the backup copy. `npm run test:coverage` on Node 22 reported 92.96% lines, 76.10% branches, and 91.19% functions, and the script fails below 90% lines. Node 20.20 does not accept `--test-coverage-exclude`, so that version still runs coverage and the same floor, and the report includes the test files. `npm audit` reports 0 vulnerabilities. `npm run check` is `node --check` on the JavaScript files.
+`npm test` is 67 passing tests. They mock `PUT /me/library`, the full authorize-then-save-then-delete path, a short GCM tag, a missing CSRF token, the development-mode 403, shutdown drain, a quiet health failure, key rotation, legacy schema left in place until the opt-in scripts, save-event retention, and the backup copy. `npm run test:e2e` is 4 Playwright tests. `npm run test:coverage` on Node 22 reported 92.32% lines, 74.22% branches, and 91.26% functions, and the script fails below 90% lines. Node 20.20 does not accept `--test-coverage-exclude`, so that version still runs coverage and the same floor, and the report includes the test files. `npm audit` reports 0 vulnerabilities. `npm run check` is `node --check` on the JavaScript files. CI installs Chromium and runs the browser suite on Node 20, 22, and 24.
 
 Before `npm start`, set `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`) and the Spotify client id and secret. Set `DASHBOARD_TOKEN` to open the dashboard. In production set `REDIRECT_URI_PROD`. Set `CONTACT_EMAIL` when the privacy contact is real.
 
@@ -81,18 +89,16 @@ Live Spotify calls were not made from this pass. The manual script is `npm run s
 
 ## Needs Jamil
 
-1. Ship the real iOS app (and Android) as its own project. This repo has no bundle id, package name, version, build number, icons, splash, permission strings, or EAS config. The public store links are the existing App Store id `6741298697` and Play package `com.jukethemovement`. Point the store privacy URL at this server's deployed `/privacy`. If the mobile app creates these Spotify connections, it must offer the same deletion path. Sign in with Apple does not apply to this server.
-2. Bulk auto-save of future releases is still scheduled. Deletion stops it. Decide whether that job is allowed under Spotify's developer policy. It was not removed.
-3. Rotate or restrict SSH on the host that used to be committed. On `main` the address was `deploy/deploy.sh:13` and `README.md:69`. The SSH account was `deploy/deploy.sh:15` and `README.md:69`. Both are now `DROPLET_IP` and `SSH_USER`. Do not commit the values.
-4. Set a stable `TOKEN_ENCRYPTION_KEY` before restart. If a live database was written while the key was unset, those refresh tokens used a random key that was never stored. They cannot be decrypted. Those fans must authorize again.
-5. Set `DASHBOARD_TOKEN` in the server environment. Until then the dashboard returns 503. The login cookie is a random session id, not that token.
-6. Confirm `CRON_TIMEZONE`. The default is `America/New_York` (auto-save at 09:00). There is no popularity job.
-7. Email is not collected. `user-read-email` was removed in this pass. Existing fans do not need to re-consent for a scope that is no longer requested. Stored email, country, and plan values are cleared the next time the server starts.
-8. Set `REDIRECT_URI_PROD` in production and `REDIRECT_URI_DEV` for any tunnel. The Host header is no longer accepted as a redirect URI.
-9. No Google Maps API key is committed in this repository, so none was moved.
-10. Confirm the Spotify app's quota mode and apply for extended access. Since March 9, 2026, a development-mode app requires a Premium owner and is capped at 5 authorized users. A fan who is not allowlisted now sees that message instead of a generic error. Extended quota mode is what a public pre-save needs if more than 5 fans will authorize. The February 6, 2026 blog (updated March 9) postponed the narrower endpoint list for existing apps; the Premium rule and the 5-user cap were not postponed.
-11. Popularity collection was removed in this pass, including `POPULARITY_MONITOR` and `ALERT_WEBHOOK_URL`. A leftover value of either name is ignored. It can come back if you pick a replacement metric. Do not commit a webhook URL.
-12. Replace the privacy contact. `/privacy` shows `TODO for Jamil` and `privacy-todo@example.com` until `CONTACT_EMAIL` is set. That address is public. It is not a secret.
-13. Run `npm run smoke` with the Premium development app. The checklist is `docs/smoke-test.md`. Do not commit `SPOTIFY_SMOKE_REFRESH_TOKEN`.
-14. Backups are manual. `docs/backup.md`. Nothing in this repo schedules them. Restoring one, rotating the encryption key, and what to do when Spotify is down are in `docs/ops.md`.
-15. Replace the security contact in `SECURITY.md`. It is the same placeholder as the privacy page until you set a real address.
+Ordered for a public launch. Do not commit any of the secret values.
+
+1. Apply for extended Spotify access before fans outside the allowlist can authorize. Since March 9, 2026, a development-mode app requires a Premium owner and is capped at the owner plus 5 users. The site explains that rejection. Extended quota mode is what a public pre-save needs.
+2. Put production values in the server environment, not in git: `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `TOKEN_ENCRYPTION_KEY` (64 hex characters, stable across restarts), `REDIRECT_URI_PROD`, and `DASHBOARD_TOKEN`. If a live database was written while the encryption key was missing, those refresh tokens cannot be decrypted and those fans must authorize again.
+3. If the live database already exists, stop the server and run `npm run migrate:clear-profile`, then `npm run migrate:drop-popularity`. Each command copies the database first. Startup will not clear email, country, or plan, and it will not drop the popularity column. See `docs/ops.md`. Until the profile migration runs, an old database still requires a refresh token on every row.
+4. Set `CONTACT_EMAIL`. Until then `/privacy` and `SECURITY.md` show `TODO for Jamil` and `privacy-todo@example.com`.
+5. Confirm `CRON_TIMEZONE`. The default is `America/New_York`. Auto-save runs at 09:00. There is no popularity job.
+6. Run `npm run smoke` with the Premium development app. The checklist is `docs/smoke-test.md`. Do not commit `SPOTIFY_SMOKE_REFRESH_TOKEN`.
+7. Decide whether the daily auto-save of later releases is allowed under Spotify's developer policy. Deleting an account stops it for that fan. The job was not removed.
+8. Rotate or restrict SSH on the host that used to be committed. On `main` the address was `deploy/deploy.sh:13` and `README.md:69`. The SSH account was `deploy/deploy.sh:15` and `README.md:69`. Both are now `DROPLET_IP` and `SSH_USER`.
+9. When the iOS and Android apps ship, point their store privacy URL at this server's `/privacy`. Those apps are not in this repo. If they create these Spotify connections, they need the same deletion path. Store links stay App Store id `6741298697` and Play package `com.jukethemovement`.
+10. Popularity collection stays removed until you pick a replacement metric. `POPULARITY_MONITOR` and `ALERT_WEBHOOK_URL` are ignored if they are still set. Do not commit a webhook URL.
+11. Backups stay manual (`docs/backup.md`). Nothing here schedules them. `SAVE_EVENT_RETENTION_DAYS` is off until you set it.
