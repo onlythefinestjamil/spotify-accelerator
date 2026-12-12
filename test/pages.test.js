@@ -3,6 +3,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
 const pages = require('../pages');
+const { contentSecurityPolicy } = require('../security-headers');
 
 describe('pages', () => {
   it('escapes HTML and ignores unsafe URLs', () => {
@@ -64,6 +65,18 @@ describe('pages', () => {
       if (previous === undefined) delete process.env.CONTACT_EMAIL;
       else process.env.CONTACT_EMAIL = previous;
     }
+  });
+
+  it('keeps form posts on this origin', () => {
+    const policy = contentSecurityPolicy();
+    assert.match(policy, /form-action 'self'/);
+    assert.equal(policy.includes('accounts.spotify.com'), false);
+    const account = pages.renderAccount({ csrf: 'ab'.repeat(32) });
+    const login = pages.renderDashboardLogin({ csrf: 'ab'.repeat(32) });
+    assert.match(account, /action="\/account\/delete"/);
+    assert.match(login, /action="\/dashboard\/login"/);
+    assert.equal(account.includes('action="https://accounts.spotify.com'), false);
+    assert.equal(login.includes('action="https://accounts.spotify.com'), false);
   });
 
   it('styles focus, contrast, and small screens', () => {

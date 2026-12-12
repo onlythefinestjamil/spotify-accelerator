@@ -2,6 +2,13 @@
  * security-headers.js — response headers for the HTML pages and JSON routes.
  * The policy has no unsafe-inline. Page scripts live in /js and styles in /css.
  * HSTS and upgrade-insecure-requests are production only, so local http still loads.
+ *
+ * form-action 'self' limits HTML form submissions to this origin. The forms
+ * that exist are POST /account/delete and POST /dashboard/login. Spotify
+ * sign-in is a link to /auth/spotify, which answers with a redirect to
+ * accounts.spotify.com. That is a navigation, not a form post, so Chrome does
+ * not apply form-action to it. Do not add the Spotify origin unless a form
+ * on this site actually posts there.
  */
 
 function contentSecurityPolicy() {
