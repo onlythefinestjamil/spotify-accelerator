@@ -5,3 +5,5 @@ data/
 .DS_Store
 coverage/
 dist/
+playwright-report/
+test-results/
