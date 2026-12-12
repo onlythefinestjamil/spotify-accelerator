@@ -117,7 +117,7 @@ describe('encryption key fails closed', () => {
     assert.throws(() => db.recordSaveEvent(999999, 'track-fk', 'failed', 'nope'));
   });
 
-  it('relaxes an older users table that required a refresh token', () => {
+  it('leaves legacy columns in place until an explicit migration', async () => {
     const oldPath = path.join(dataDir, 'old.db');
     const script = `
       const Database = require('better-sqlite3');
@@ -198,15 +198,48 @@ describe('encryption key fails closed', () => {
     assert.equal(migrated.status, 0, migrated.stderr);
     const marker = migrated.stdout.split('__RESULT__').pop();
     const payload = JSON.parse(marker);
-    assert.equal(payload.notnull, 0);
-    assert.equal(payload.row.email, null);
-    assert.equal(payload.row.country, null);
-    assert.equal(payload.row.product, null);
+    assert.equal(payload.notnull, 1);
+    assert.equal(payload.row.email, 'old@example.com');
+    assert.equal(payload.row.country, 'US');
+    assert.equal(payload.row.product, 'premium');
     assert.equal(payload.row.refresh_token_enc, 'iv:data:tag');
     assert.equal(payload.event.status, 'success');
     assert.equal(payload.track.track_name, 'Old Song');
-    assert.equal(payload.columns.includes('popularity'), false);
-    assert.equal(payload.snapshots, null);
+    assert.equal(payload.columns.includes('popularity'), true);
+    assert.equal(payload.snapshots.name, 'popularity_snapshots');
+
+    const { runDropPopularity, runClearProfile } = require('../scripts/legacy-schema');
+    const dropBackup = path.join(dataDir, 'drop-backup.db');
+    const clearBackup = path.join(dataDir, 'clear-backup.db');
+    assert.equal(await runDropPopularity({ DB_PATH: oldPath, MIGRATE_BACKUP_PATH: dropBackup }), 0);
+    assert.equal(await runClearProfile({ DB_PATH: oldPath, MIGRATE_BACKUP_PATH: clearBackup }), 0);
+
+    const Database = require('better-sqlite3');
+    const live = new Database(oldPath, { readonly: true });
+    const token = live.prepare('PRAGMA table_info(users)').all().find((column) => column.name === 'refresh_token_enc');
+    const row = live.prepare('SELECT email, country, product, refresh_token_enc FROM users WHERE spotify_id = ?').get('old-fan');
+    const event = live.prepare('SELECT status FROM save_events WHERE track_id = ?').get('t-old');
+    const track = live.prepare('SELECT track_name FROM saved_tracks WHERE track_id = ?').get('t-old');
+    const columns = live.prepare('PRAGMA table_info(saved_tracks)').all().map((column) => column.name);
+    const snapshots = live.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'popularity_snapshots'").get();
+    live.close();
+    assert.equal(token.notnull, 0);
+    assert.equal(row.email, null);
+    assert.equal(row.country, null);
+    assert.equal(row.product, null);
+    assert.equal(row.refresh_token_enc, 'iv:data:tag');
+    assert.equal(event.status, 'success');
+    assert.equal(track.track_name, 'Old Song');
+    assert.equal(columns.includes('popularity'), false);
+    assert.equal(snapshots, undefined);
+
+    const backup = new Database(dropBackup, { readonly: true });
+    const preserved = backup.prepare('SELECT email, refresh_token_enc FROM users WHERE spotify_id = ?').get('old-fan');
+    const backupColumns = backup.prepare('PRAGMA table_info(saved_tracks)').all().map((column) => column.name);
+    backup.close();
+    assert.equal(preserved.email, 'old@example.com');
+    assert.equal(preserved.refresh_token_enc, 'iv:data:tag');
+    assert.equal(backupColumns.includes('popularity'), true);
   });
 
   after(() => {

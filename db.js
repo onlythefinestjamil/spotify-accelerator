@@ -147,71 +147,33 @@ function migrate() {
   if (!userColumns.some((column) => column.name === 'session_token_hash')) {
     db.exec('ALTER TABLE users ADD COLUMN session_token_hash TEXT');
   }
-  relaxUserColumns();
-  retirePopularity();
+  noteLegacySchema();
   logger.info('database migration complete');
 }
 
-// Spotify removed track popularity. Drop the catalogue column and the
-// snapshot table. Users, refresh tokens, and save events stay.
-function retirePopularity() {
-  db.exec('DROP TABLE IF EXISTS popularity_snapshots');
-  const columns = db.prepare('PRAGMA table_info(saved_tracks)').all();
-  if (!columns.some((column) => column.name === 'popularity')) return;
-  db.pragma('foreign_keys = OFF');
-  try {
-    db.exec('ALTER TABLE saved_tracks DROP COLUMN popularity');
-  } finally {
-    db.pragma('foreign_keys = ON');
+// Old popularity storage and old profile columns are left in place.
+// Dropping them or clearing them is npm run migrate:drop-popularity and
+// npm run migrate:clear-profile, after a backup. See docs/ops.md.
+function noteLegacySchema() {
+  const userColumns = db.prepare('PRAGMA table_info(users)').all();
+  const token = userColumns.find((column) => column.name === 'refresh_token_enc');
+  const names = new Set(userColumns.map((column) => column.name));
+  if (token && token.notnull === 1) {
+    logger.info('legacy users table still requires a refresh token; run npm run migrate:clear-profile when ready');
+  } else if (names.has('email') || names.has('country') || names.has('product')) {
+    const stale = db.prepare(`
+      SELECT 1 AS hit FROM users
+      WHERE email IS NOT NULL OR country IS NOT NULL OR product IS NOT NULL
+      LIMIT 1
+    `).get();
+    if (stale) {
+      logger.info('stored email, country, or plan rows are still present; run npm run migrate:clear-profile when ready');
+    }
   }
-}
-
-// Older databases required a refresh token and stored email, country, and
-// product. Those profile fields are no longer returned by Spotify, and a
-// missing refresh token must not abort OAuth. Rebuild once so the token
-// column can be null, and clear the removed profile fields.
-function relaxUserColumns() {
-  const columns = db.prepare('PRAGMA table_info(users)').all();
-  const token = columns.find((column) => column.name === 'refresh_token_enc');
-  if (!token || token.notnull === 0) {
-    db.exec('UPDATE users SET email = NULL, country = NULL, product = NULL');
-    return;
-  }
-
-  const rebuild = db.transaction(() => {
-    db.exec(`
-      CREATE TABLE users_relaxed (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        spotify_id TEXT UNIQUE NOT NULL,
-        display_name TEXT,
-        email TEXT,
-        refresh_token_enc TEXT,
-        country TEXT,
-        product TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
-        last_auto_save DATETIME,
-        follower_count INTEGER DEFAULT 0,
-        session_token_hash TEXT
-      );
-      INSERT INTO users_relaxed (
-        id, spotify_id, display_name, email, refresh_token_enc, country, product,
-        created_at, last_seen, last_auto_save, follower_count, session_token_hash
-      )
-      SELECT
-        id, spotify_id, display_name, NULL, refresh_token_enc, NULL, NULL,
-        created_at, last_seen, last_auto_save, follower_count, session_token_hash
-      FROM users;
-      DROP TABLE users;
-      ALTER TABLE users_relaxed RENAME TO users;
-    `);
-  });
-
-  db.pragma('foreign_keys = OFF');
-  try {
-    rebuild();
-  } finally {
-    db.pragma('foreign_keys = ON');
+  const trackColumns = db.prepare('PRAGMA table_info(saved_tracks)').all();
+  const snapshots = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'popularity_snapshots'").get();
+  if (snapshots || trackColumns.some((column) => column.name === 'popularity')) {
+    logger.info('popularity column or snapshot table is still present and ignored; run npm run migrate:drop-popularity when ready');
   }
 }
 

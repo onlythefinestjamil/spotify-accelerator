@@ -2,6 +2,23 @@
 
 This is a runbook for the pre-save server. It does not deploy, restart a host, or schedule anything. Secret values stay in the environment.
 
+## Legacy schema
+
+Startup creates missing tables and can add the session column. It does not drop columns, drop the popularity snapshot table, or clear stored email, country, or plan. Those steps are irreversible, so they wait until you run them.
+
+Stop the server first. Each command copies the database and does nothing else if the copy fails. The copy lands next to the live file under `data/backups/` unless you set `MIGRATE_BACKUP_PATH`.
+
+```bash
+npm run migrate:drop-popularity
+npm run migrate:clear-profile
+```
+
+`migrate:drop-popularity` removes the unused `popularity` column and `popularity_snapshots`. Fans, refresh tokens, and save events stay.
+
+`migrate:clear-profile` clears email, country, and subscription plan, and lets a row exist without a refresh token. It keeps the encrypted token text. It does not print tokens or email addresses.
+
+Check `/health` after you start the server again. If you do not like the result, stop the server and copy the backup back over `DB_PATH`.
+
 ## Encryption key
 
 `TOKEN_ENCRYPTION_KEY` is 64 hex characters (`openssl rand -hex 32`). The server will not start without it. Do not commit it.

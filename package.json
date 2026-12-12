@@ -7,6 +7,8 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "migrate": "node db.js migrate",
+    "migrate:drop-popularity": "node scripts/migrate-drop-popularity.js",
+    "migrate:clear-profile": "node scripts/migrate-clear-profile.js",
     "cron:daily": "node jobs/daily.js",
     "deploy": "pm2 start ecosystem.config.js --env production",
     "test": "node --test",
