@@ -56,7 +56,7 @@ Key rotation, restoring a backup, and a Spotify outage are in [docs/ops.md](docs
 
 `npm run backup` copies the SQLite file with the online backup API. It is not scheduled. See [docs/backup.md](docs/backup.md).
 
-Startup does not delete old columns or old profile fields. After you stop the server, `npm run migrate:clear-profile` and `npm run migrate:drop-popularity` each copy the database and then apply that change. See [docs/ops.md](docs/ops.md).
+Startup does not delete old columns or old profile fields, and signing in again does not clear email, country, or plan. After you stop the server, `npm run migrate:clear-profile` and `npm run migrate:drop-popularity` each copy the database, check that copy, and then apply the change. They refuse to run while the database is open. See [docs/ops.md](docs/ops.md).
 
 `SAVE_EVENT_RETENTION_DAYS` is unset by default, so save history stays until the fan deletes the account. Set a number of days to remove older save events only.
 

@@ -69,6 +69,21 @@ test.describe('production CSP', () => {
     expect(violations).toEqual([]);
   });
 
+  test('pre-save link redirects to the Spotify authorize URL', async ({ page, request }) => {
+    const violations = watchCsp(page);
+    await blockSpotify(page);
+    await page.goto('/');
+    await expect(page.getByRole('link', { name: 'Follow + Pre-Save on Spotify' })).toHaveAttribute('href', '/auth/spotify');
+    const response = await request.get('/auth/spotify', { maxRedirects: 0 });
+    expect(response.status()).toBe(302);
+    const location = response.headers().location || '';
+    expect(location).toMatch(/^https:\/\/accounts\.spotify\.com\/authorize\?/);
+    expect(location).toContain('client_id=e2e-client');
+    expect(location).toContain('redirect_uri=');
+    expect(location).not.toContain('e2e-secret');
+    expect(violations).toEqual([]);
+  });
+
   test('a delete without the security token is refused', async ({ request }) => {
     const response = await request.post('/account/delete');
     expect(response.status()).toBe(403);
