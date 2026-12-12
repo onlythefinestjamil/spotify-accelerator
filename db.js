@@ -65,7 +65,7 @@ function decrypt(encryptedString) {
     let decrypted = decipher.update(Buffer.from(dataHex, 'hex'));
     decrypted = Buffer.concat([decrypted, decipher.final()]);
     return decrypted.toString('utf8');
-  } catch (err) {
+  } catch {
     console.error('[db] refresh token could not be decrypted');
     return null;
   }
@@ -87,7 +87,8 @@ function migrate() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
       last_auto_save DATETIME,
-      follower_count INTEGER DEFAULT 0
+      follower_count INTEGER DEFAULT 0,
+      session_token_hash TEXT
     );
 
     CREATE TABLE IF NOT EXISTS saved_tracks (
@@ -137,6 +138,11 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_save_events_user ON save_events(user_id);
     CREATE INDEX IF NOT EXISTS idx_popularity_track ON popularity_snapshots(track_id);
   `);
+
+  const userColumns = db.prepare('PRAGMA table_info(users)').all();
+  if (!userColumns.some((column) => column.name === 'session_token_hash')) {
+    db.exec('ALTER TABLE users ADD COLUMN session_token_hash TEXT');
+  }
   console.log('[db] migration complete');
 }
 
@@ -216,6 +222,21 @@ module.exports = {
     return true;
   },
 
+  createSession(userId) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    db.prepare('UPDATE users SET session_token_hash = ? WHERE id = ?').run(hash, userId);
+    return token;
+  },
+
+  userForSession(token) {
+    if (!token || typeof token !== 'string') return null;
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    return db.prepare(
+      'SELECT id, spotify_id FROM users WHERE session_token_hash = ?',
+    ).get(hash) || null;
+  },
+
   // ---- Tracks ----
   upsertTrack(track) {
     db.prepare(`
@@ -263,10 +284,10 @@ module.exports = {
 
   getSaveEventStats() {
     const total = db.prepare('SELECT COUNT(*) as count FROM save_events').get().count;
-    const success = db.prepare("SELECT COUNT(*) as count FROM save_events WHERE status = 'success'").get().count;
+    const succeeded = db.prepare("SELECT COUNT(*) as count FROM save_events WHERE status = 'success'").get().count;
     const pending = db.prepare("SELECT COUNT(*) as count FROM save_events WHERE status = 'pending'").get().count;
     const failed = db.prepare("SELECT COUNT(*) as count FROM save_events WHERE status = 'failed'").get().count;
-    return { total, success, pending, failed };
+    return { total, succeeded, pending, failed };
   },
 
   // ---- Popularity snapshots ----
@@ -316,9 +337,9 @@ module.exports = {
   getDashboardStats() {
     const userCount = this.getUserIdCount();
     const trackCount = db.prepare('SELECT COUNT(*) as count FROM saved_tracks').get().count;
-    const eventStats = this.getSaveEventStats();
+    const saves = this.getSaveEventStats();
     const topTracks = db.prepare(`
-      SELECT track_id, track_name, popularity, release_date
+      SELECT track_id, track_name, popularity, release_date, duration_ms
       FROM saved_tracks ORDER BY popularity DESC LIMIT 10
     `).all();
     const recentUsers = db.prepare(`
@@ -326,6 +347,6 @@ module.exports = {
       FROM users ORDER BY created_at DESC LIMIT 10
     `).all();
     const alertCount = db.prepare('SELECT COUNT(*) as count FROM alerts WHERE notified = 0').get().count;
-    return { userCount, trackCount, ...eventStats, topTracks, recentUsers, alertCount };
+    return { userCount, trackCount, saves, topTracks, recentUsers, alertCount };
   },
 };

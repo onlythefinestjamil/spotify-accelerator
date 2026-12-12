@@ -1,88 +1,76 @@
 /**
  * jobs/popularity-monitor.js — Popularity Score Monitor
  *
- * Pulls current popularity for all Juke tracks and alerts when any track hits 20+.
- * Popularity 20+ = signals it's time to scale Meta ads to push into
- * Discover Weekly + Spotify Radio algorithmic playlists.
- *
- * Alerts are stored in DB and optionally pushed via webhook.
+ * Pulls current popularity for known tracks and alerts once when a track
+ * reaches 20. It does not call itself again when the catalogue is empty.
  */
 const axios = require('axios');
 const spotify = require('../spotify');
 const db = require('../db');
+const { accessTokenForUser } = require('./refresh-user');
 
 const POPULARITY_THRESHOLD = 20;
 const WEBHOOK_URL = process.env.ALERT_WEBHOOK_URL;
 
-async function runPopularityMonitor() {
+async function runPopularityMonitor(overrides = {}) {
+  const api = overrides.spotify || spotify;
+  const store = overrides.db || db;
   console.log('[popularity] starting monitor...');
 
-  // Get an access token
-  const users = db.getAllUsers();
+  const users = store.getAllUsers();
   if (users.length === 0) {
     console.log('[popularity] no users, skipping');
-    return;
+    return { checked: 0, alerts: 0 };
   }
 
   let accessToken = null;
   for (const user of users) {
-    const refreshToken = db.getRefreshToken(user.id);
-    if (!refreshToken) continue;
     try {
-      const tokenData = await spotify.refreshAccessToken(refreshToken);
-      accessToken = tokenData.access_token;
-      break;
-    } catch (e) {
-      // try next user
+      accessToken = await accessTokenForUser(user, api, store);
+      if (accessToken) break;
+    } catch (err) {
+      console.error('[popularity] refresh failed:', err.response?.data?.error || err.message);
     }
   }
 
   if (!accessToken) {
     console.error('[popularity] could not obtain access token');
-    return;
+    return { checked: 0, alerts: 0 };
   }
 
-  // Get all track IDs from DB
-  const tracks = db.getAllTracks();
+  let tracks = store.getAllTracks();
   if (tracks.length === 0) {
     console.log('[popularity] no tracks in DB, fetching from Spotify...');
-    const artistTracks = await spotify.getArtistTracks(accessToken, spotify.ARTIST_ID);
-    for (const t of artistTracks) {
-      db.upsertTrack(t);
+    const artistTracks = await api.getArtistTracks(accessToken, api.ARTIST_ID);
+    if (!artistTracks.length) {
+      console.log('[popularity] artist catalog is empty');
+      return { checked: 0, alerts: 0 };
     }
-    return runPopularityMonitor();
+    for (const track of artistTracks) store.upsertTrack(track);
+    tracks = store.getAllTracks();
   }
 
-  const trackIds = tracks.map((t) => t.track_id);
-  const popularityData = await spotify.getTracksPopularity(accessToken, trackIds);
-
+  const trackIds = tracks.map((track) => track.track_id);
+  const popularityData = await api.getTracksPopularity(accessToken, trackIds);
   const alerts = [];
 
-  for (const p of popularityData) {
-    db.recordPopularity(p.id, p.popularity);
+  for (const row of popularityData) {
+    store.recordPopularity(row.id, row.popularity);
 
-    if (p.popularity >= POPULARITY_THRESHOLD) {
-      const existingAlert = db.db.prepare(
-        "SELECT id FROM alerts WHERE track_id = ? AND alert_type = 'popularity_20' AND notified = 0"
-      ).get(p.id);
-
-      if (!existingAlert) {
-        const trackRow = db.getTrack(p.id);
-        const message = `TRACK HIT ${p.popularity}: "${p.name}" reached popularity ${p.popularity} (threshold ${POPULARITY_THRESHOLD}). Time to scale Meta ads — push into Discover Weekly + Spotify Radio.`;
-        db.recordAlert('popularity_20', p.id, p.name, message);
-        alerts.push({ ...p, message });
-        console.log(`[popularity] ALERT: "${p.name}" hit ${p.popularity}`);
-      }
+    if (row.popularity >= POPULARITY_THRESHOLD && !store.hasAlert(row.id, 'popularity_20')) {
+      const message = `TRACK HIT ${row.popularity}: "${row.name}" reached popularity ${row.popularity} (threshold ${POPULARITY_THRESHOLD}). Time to scale Meta ads — push into Discover Weekly + Spotify Radio.`;
+      store.recordAlert('popularity_20', row.id, row.name, message);
+      alerts.push({ ...row, message });
+      console.log(`[popularity] ALERT: "${row.name}" hit ${row.popularity}`);
     }
   }
 
-  // Send alerts via webhook if configured
   if (alerts.length > 0 && WEBHOOK_URL) {
     try {
       await sendWebhook(alerts);
-      db.markAlertsNotified();
-    } catch (e) {
-      console.error('[popularity] webhook send failed:', e.message);
+      store.markAlertsNotified();
+    } catch (err) {
+      console.error('[popularity] webhook send failed:', err.message);
     }
   }
 
@@ -92,17 +80,17 @@ async function runPopularityMonitor() {
 
 async function sendWebhook(alerts) {
   const payload = {
-    text: `🎯 Juke The Movement — Popularity Alert`,
-    alerts: alerts.map((a) => ({
-      track: a.name,
-      popularity: a.popularity,
-      message: a.message,
+    text: 'Juke The Movement — Popularity Alert',
+    alerts: alerts.map((alert) => ({
+      track: alert.name,
+      popularity: alert.popularity,
+      message: alert.message,
     })),
   };
 
   if (WEBHOOK_URL.includes('discord.com')) {
     await axios.post(WEBHOOK_URL, {
-      content: `🎯 **Juke The Movement — Popularity Alert**\n\n${alerts.map((a) => `• **${a.name}** hit popularity **${a.popularity}** — time to scale Meta ads!`).join('\n')}`,
+      content: alerts.map((alert) => `${alert.name} hit popularity ${alert.popularity}`).join('\n'),
     });
   } else {
     await axios.post(WEBHOOK_URL, payload);

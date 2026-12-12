@@ -9,18 +9,25 @@
     "migrate": "node db.js migrate",
     "cron:daily": "node jobs/daily.js",
     "deploy": "pm2 start ecosystem.config.js --env production",
-    "test": "node --test"
+    "test": "node --test",
+    "lint": "eslint .",
+    "check": "node --check server.js && node --check db.js && node --check spotify.js && node --check pages.js && node --check jobs/auto-save.js && node --check jobs/cron.js && node --check jobs/daily.js && node --check jobs/popularity-monitor.js && node --check jobs/refresh-user.js"
   },
   "dependencies": {
-    "express": "^4.21.0",
-    "better-sqlite3": "^11.3.0",
     "axios": "^1.7.7",
-    "dotenv": "^16.4.5",
+    "better-sqlite3": "^11.3.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
-    "node-cron": "^3.0.3"
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0",
+    "node-cron": "^4.6.0"
   },
   "engines": {
     "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
   }
 }

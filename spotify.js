@@ -51,7 +51,63 @@ const OAUTH_SCOPES = [
   'user-library-modify',
   'user-follow-modify',
   'user-read-private',
+  'user-read-email',
 ];
+
+function spotifyMarket() {
+  return process.env.SPOTIFY_MARKET || 'US';
+}
+
+function buildFollowRequest(artistId) {
+  return {
+    url: `${API_BASE}/me/following`,
+    params: { type: 'artist', ids: artistId },
+    data: null,
+  };
+}
+
+function resolveNextUrl(next) {
+  if (!next) return null;
+  let parsed;
+  try {
+    parsed = new URL(next);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== 'https://api.spotify.com') return null;
+  return parsed.toString();
+}
+
+function buildArtistAlbumsUrl(artistId, market = spotifyMarket()) {
+  const params = new URLSearchParams({
+    include_groups: 'album,single',
+    limit: '50',
+    market,
+  });
+  return `${API_BASE}/artists/${encodeURIComponent(artistId)}/albums?${params.toString()}`;
+}
+
+function dedupeTracks(tracks) {
+  const seen = new Set();
+  const unique = [];
+  for (const track of tracks || []) {
+    if (!track || !track.id || seen.has(track.id)) continue;
+    seen.add(track.id);
+    unique.push(track);
+  }
+  return unique;
+}
+
+function withPopularity(tracks, popularityRows) {
+  const byId = new Map();
+  for (const row of popularityRows || []) {
+    if (row && row.id) byId.set(row.id, row.popularity || 0);
+  }
+  return tracks.map((track) => ({
+    ...track,
+    popularity: byId.has(track.id) ? byId.get(track.id) : (track.popularity || 0),
+  }));
+}
 
 function getAuthorizationUrl(state, redirectUri) {
   const params = new URLSearchParams({
@@ -76,36 +132,46 @@ async function getMe(accessToken) {
 }
 
 async function followArtist(accessToken, artistId) {
+  const req = buildFollowRequest(artistId);
+  await axios.put(req.url, req.data, {
+    params: req.params,
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+}
+
+async function putTrackBatch(accessToken, batch) {
   await axios.put(
-    `${API_BASE}/me/following`,
-    { ids: [artistId] },
-    {
-      params: { type: 'artist' },
-      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-    },
+    `${API_BASE}/me/tracks`,
+    { ids: batch },
+    { headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' } },
   );
 }
 
 async function saveTracks(accessToken, trackIds) {
-  // Spotify accepts up to 50 track IDs per request
-  const batches = [];
-  for (let i = 0; i < trackIds.length; i += 50) {
-    batches.push(trackIds.slice(i, i + 50));
+  // Spotify accepts up to 50 track IDs per request. One rejected id fails the
+  // whole batch, so a failed batch is retried one track at a time.
+  const ids = [...new Set((trackIds || []).filter(Boolean))];
+  const savedIds = [];
+  const failedIds = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const batch = ids.slice(i, i + 50);
+    try {
+      await putTrackBatch(accessToken, batch);
+      savedIds.push(...batch);
+    } catch (err) {
+      console.error('[spotify] save batch failed, retrying tracks individually:', err.response?.data || err.message);
+      for (const id of batch) {
+        try {
+          await putTrackBatch(accessToken, [id]);
+          savedIds.push(id);
+        } catch (oneErr) {
+          console.error('[spotify] save track failed:', oneErr.response?.data || oneErr.message);
+          failedIds.push(id);
+        }
+      }
+    }
   }
-  for (const batch of batches) {
-    await axios.put(
-      `${API_BASE}/me/tracks`,
-      { ids: batch },
-      { headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' } },
-    );
-  }
-}
-
-async function getArtistTopTracks(accessToken, artistId) {
-  const resp = await axios.get(`${API_BASE}/artists/${artistId}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  return resp.data;
+  return { savedIds, failedIds };
 }
 
 /**
@@ -113,37 +179,45 @@ async function getArtistTopTracks(accessToken, artistId) {
  * Returns array of track objects: { id, name, uri, album_id, release_date, popularity, duration_ms }
  */
 async function getArtistTracks(accessToken, artistId) {
-  // Get all albums (includes singles)
+  const market = spotifyMarket();
   const albums = [];
-  let url = `${API_BASE}/artists/${artistId}/albums?include_groups=album,single&limit=50`;
+  let url = buildArtistAlbumsUrl(artistId, market);
   while (url) {
     const resp = await axios.get(url, { headers: { Authorization: `Bearer ${accessToken}` } });
-    albums.push(...resp.data.items);
-    url = resp.data.next ? `${API_BASE}${new URL(resp.data.next).pathname}${new URL(resp.data.next).search}` : null;
+    albums.push(...(resp.data.items || []));
+    url = resolveNextUrl(resp.data.next);
   }
 
-  // Get tracks from each album
+  // Album track objects do not include popularity. Fill that in from /tracks.
   const allTracks = [];
   for (const album of albums) {
-    let tUrl = `${API_BASE}/albums/${album.id}/tracks?limit=50&market=US`;
+    let tUrl = `${API_BASE}/albums/${encodeURIComponent(album.id)}/tracks?limit=50&market=${encodeURIComponent(market)}`;
     while (tUrl) {
       const tResp = await axios.get(tUrl, { headers: { Authorization: `Bearer ${accessToken}` } });
-      for (const t of tResp.data.items) {
+      for (const t of tResp.data.items || []) {
         allTracks.push({
           id: t.id,
           name: t.name,
           uri: t.uri,
           album_id: album.id,
           release_date: album.release_date,
-          popularity: t.popularity || 0,
+          popularity: 0,
           duration_ms: t.duration_ms,
         });
       }
-      tUrl = tResp.data.next ? `${API_BASE}${new URL(tResp.data.next).pathname}${new URL(tResp.data.next).search}` : null;
+      tUrl = resolveNextUrl(tResp.data.next);
     }
   }
 
-  return allTracks;
+  const unique = dedupeTracks(allTracks);
+  if (unique.length === 0) return unique;
+  try {
+    const popularity = await getTracksPopularity(accessToken, unique.map((track) => track.id));
+    return withPopularity(unique, popularity);
+  } catch (err) {
+    console.error('[spotify] track popularity lookup failed:', err.response?.data || err.message);
+    return unique;
+  }
 }
 
 /**
@@ -206,6 +280,11 @@ module.exports = {
   getArtistTracks,
   getTracksPopularity,
   getArtistStats,
+  buildFollowRequest,
+  resolveNextUrl,
+  buildArtistAlbumsUrl,
+  dedupeTracks,
+  withPopularity,
   OAUTH_SCOPES,
   ARTIST_ID,
 };

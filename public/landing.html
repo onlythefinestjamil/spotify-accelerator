@@ -4,10 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Juke The Movement — Spotify Pre-Save</title>
-  <meta name="description" content="Follow Juke The Movement on Spotify and get every new release auto-saved to your library — forever.">
+  <meta name="description" content="Follow Juke The Movement on Spotify and save new releases to your library until you disconnect.">
   <link rel="stylesheet" href="/css/style.css">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap" rel="stylesheet">
 </head>
 <body>
   <div class="hero">
@@ -19,9 +17,9 @@
 
     <div class="hero-content">
       <div class="badge">Spotify Accelerator</div>
-      <h1 class="hero-title">Follow Once.<br><span class="gradient">Save Forever.</span></h1>
+      <h1 class="hero-title">Follow Once.<br><span class="gradient">Save New Releases.</span></h1>
       <p class="hero-subtitle">
-        Every track, every release, every drop — automatically saved to your Spotify library the moment it goes live. No missing releases. No reminders. Just the music.
+        Current tracks are saved when you authorize. Later releases are saved until you disconnect. Read the <a href="/privacy">privacy policy</a> before you continue.
       </p>
 
       <div class="hero-actions">
@@ -31,7 +29,7 @@
           </svg>
           Follow + Pre-Save on Spotify
         </a>
-        <p class="hero-note">Authorize once. We'll follow Juke The Movement and save every current + future track to your library.</p>
+        <p class="hero-note">Authorize once. We follow Juke The Movement and save current tracks, then future releases, until you <a href="/account">delete your data</a>.</p>
       </div>
 
       <!-- Error display -->
@@ -51,22 +49,27 @@
   <section class="funnel">
     <h2 class="section-title">The Movement</h2>
     <div class="funnel-grid">
-      <a href="https://jukethemovement.com" class="funnel-card" target="_blank" rel="noopener">
+      <a id="website-link" href="https://jukethemovement.com" class="funnel-card" target="_blank" rel="noopener">
         <div class="funnel-icon">🌐</div>
         <h3>Official Website</h3>
         <p>jukethemovement.com</p>
       </a>
-      <a href="https://apps.apple.com/us/app/juke-the-movement/id6741298697" class="funnel-card" target="_blank" rel="noopener">
-        <div class="funnel-icon"></div>
-        <h3>Download the App</h3>
-        <p>iOS + Android</p>
+      <a id="app-store-link" href="https://apps.apple.com/us/app/juke-the-movement/id6741298697" class="funnel-card" target="_blank" rel="noopener">
+        <div class="funnel-icon">📱</div>
+        <h3>Download for iOS</h3>
+        <p>App Store</p>
+      </a>
+      <a id="play-store-link" href="https://play.google.com/store/apps/details?id=com.jukethemovement" class="funnel-card" target="_blank" rel="noopener">
+        <div class="funnel-icon">▶</div>
+        <h3>Download for Android</h3>
+        <p>Google Play</p>
       </a>
       <a href="https://jukethemovement.com" class="funnel-card" target="_blank" rel="noopener">
         <div class="funnel-icon">💎</div>
         <h3>Join Membership</h3>
         <p>From Free to Elite $100/mo</p>
       </a>
-      <a href="https://shoponlythefinest.com" class="funnel-card" target="_blank" rel="noopener">
+      <a id="shop-link" href="https://shoponlythefinest.com" class="funnel-card" target="_blank" rel="noopener">
         <div class="funnel-icon">🛍️</div>
         <h3>Shop Only The Finest</h3>
         <p>shoponlythefinest.com</p>
@@ -74,15 +77,15 @@
     </div>
 
     <div class="social-row">
-      <a href="https://www.instagram.com/jukethemovement" target="_blank" rel="noopener" class="social-link">Instagram</a>
-      <a href="https://www.tiktok.com/@jukethemovement" target="_blank" rel="noopener" class="social-link">TikTok</a>
-      <a href="https://www.youtube.com/@jukethemovement" target="_blank" rel="noopener" class="social-link">YouTube</a>
+      <a id="instagram-link" href="https://www.instagram.com/jukethemovement" target="_blank" rel="noopener" class="social-link">Instagram</a>
+      <a id="tiktok-link" href="https://www.tiktok.com/@jukethemovement" target="_blank" rel="noopener" class="social-link">TikTok</a>
+      <a id="youtube-link" href="https://www.youtube.com/@jukethemovement" target="_blank" rel="noopener" class="social-link">YouTube</a>
     </div>
   </section>
 
   <footer class="footer">
     <p>Juke The Movement × Spotify Accelerator</p>
-    <p class="footer-small">Authorized under Spotify's Developer Terms of Service. No fake streams, no bots.</p>
+    <p class="footer-small"><a href="/privacy">Privacy</a> · <a href="/account">Delete your data</a></p>
   </footer>
 
   <script>
@@ -90,10 +93,30 @@
     const urlParams = new URLSearchParams(window.location.search);
     const authError = urlParams.get('auth_error');
     if (authError) {
+      const known = {
+        access_denied: 'You declined Spotify authorization. Nothing was saved.',
+        oauth_failed: 'Spotify authorization did not complete. Nothing was saved.',
+      };
       const el = document.getElementById('auth-error');
-      el.textContent = 'Authorization failed: ' + decodeURIComponent(authError) + '. Please try again.';
+      el.textContent = known[authError] || 'Authorization failed. Nothing was saved. Please try again.';
       el.style.display = 'block';
     }
+
+    function setHref(id, url) {
+      if (!url) return;
+      const el = document.getElementById(id);
+      if (el) el.href = url;
+    }
+
+    fetch('/api/site').then((r) => r.json()).then((site) => {
+      setHref('app-store-link', site.appStoreUrl);
+      setHref('play-store-link', site.playStoreUrl);
+      setHref('website-link', site.websiteUrl);
+      setHref('shop-link', site.shopUrl);
+      setHref('instagram-link', site.instagramUrl);
+      setHref('tiktok-link', site.tiktokUrl);
+      setHref('youtube-link', site.youtubeUrl);
+    }).catch(() => {});
 
     // Fetch and display tracks
     async function loadTracks() {
@@ -114,11 +137,12 @@
         for (const t of tracks.slice(0, 12)) {
           const card = document.createElement('div');
           card.className = 'track-card';
+          const popularity = Math.max(0, Math.min(100, Number(t.popularity) || 0));
           card.innerHTML = `
             <div class="track-name">${escapeHtml(t.track_name)}</div>
             <div class="track-meta">
-              <span>Popularity: ${t.popularity || 0}/100</span>
-              <span>${t.release_date || ''}</span>
+              <span>Popularity: ${popularity}/100</span>
+              <span>${escapeHtml(t.release_date || '')}</span>
             </div>
           `;
           grid.appendChild(card);
