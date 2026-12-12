@@ -1,27 +1,45 @@
 /**
  * jobs/daily.js — Manual runner for the cron jobs.
  * Usage: npm run cron:daily
- * Runs both auto-save and popularity monitor in sequence.
+ * Runs auto-save once. Track popularity is not collected.
  */
-const { runAutoSave } = require('./auto-save');
-const { runPopularityMonitor } = require('./popularity-monitor');
+require('dotenv').config();
+const logger = require('../logger');
+const { validateConfig } = require('../config');
 
 async function main() {
-  console.log('=== Daily job starting ===\n');
+  try {
+    validateConfig();
+  } catch (err) {
+    console.error(err.message);
+    return 1;
+  }
+
+  // Loaded after validation so a missing key is reported with the other
+  // configuration errors, before SQLite opens.
+  const { runAutoSave } = require('./auto-save');
+  const { pruneSaveEventsIfConfigured } = require('../retention');
+  const db = require('../db');
+
+  logger.info('daily job starting');
   try {
     const saveResult = await runAutoSave();
-    console.log('\n--- auto-save result:', saveResult);
-  } catch (e) {
-    console.error('auto-save failed:', e.message);
+    logger.info('daily auto-save result', saveResult);
+  } catch (err) {
+    logger.error('daily auto-save failed', logger.errorFields(err));
   }
   try {
-    const popResult = await runPopularityMonitor();
-    console.log('\n--- popularity result:', popResult);
-  } catch (e) {
-    console.error('popularity monitor failed:', e.message);
+    const removed = pruneSaveEventsIfConfigured(db.db);
+    logger.info('daily save-event prune result', { removed });
+  } catch (err) {
+    logger.error('daily save-event prune failed', logger.errorFields(err));
   }
-  console.log('\n=== Daily job complete ===');
-  process.exit(0);
+  logger.info('daily job complete');
+  return 0;
 }
 
-main();
+if (require.main === module) {
+  main().then((code) => process.exit(code));
+}
+
+module.exports = { main };

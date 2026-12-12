@@ -3,16 +3,16 @@
 # Usage: bash deploy/deploy.sh
 #
 # Prerequisites:
-#   - SSH access to root@129.212.181.255
-#   - DNS for jukethemovement.com pointing to 129.212.181.255
-#   - .env file created on the droplet at /opt/spotify-accelerator/.env
+#   - DROPLET_IP and SSH_USER set in the environment (never commit them)
+#   - DNS for jukethemovement.com pointing at that host
+#   - .env file created on the server at /opt/spotify-accelerator/.env
 #   - Spotify Developer app created with redirect URI https://jukethemovement.com/callback
 
 set -e
 
-DROPLET_IP="129.212.181.255"
+DROPLET_IP="${DROPLET_IP:?Set DROPLET_IP}"
 APP_DIR="/opt/spotify-accelerator"
-SSH_USER="root"
+SSH_USER="${SSH_USER:?Set SSH_USER}"
 
 echo "=== Deploying Spotify Accelerator to DigitalOcean ==="
 echo "Target: ${SSH_USER}@${DROPLET_IP}:${APP_DIR}"

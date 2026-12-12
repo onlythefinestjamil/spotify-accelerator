@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard — Juke The Movement Accelerator</title>
+  <meta name="description" content="Private pre-save dashboard for Juke The Movement.">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0a0a0a">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <meta property="og:title" content="Dashboard — Juke The Movement Accelerator">
+  <meta property="og:description" content="Private pre-save dashboard for Juke The Movement.">
+  <meta property="og:type" content="website">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body class="dashboard-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <nav class="nav dashboard-nav" aria-label="Dashboard">
+    <a href="/" class="nav-logo">JUKE<span>THE MOVEMENT</span></a>
+    <div class="nav-right">
+      <a href="/" class="nav-link">Pre-Save</a>
+      <a href="/privacy" class="nav-link">Privacy</a>
+    </div>
+  </nav>
+
+  <main id="main" class="dashboard-container">
+    <h1 class="dashboard-title">Accelerator Dashboard</h1>
+    <p class="dashboard-subtitle">Pre-save growth and save events. Popularity scores are not available. This page is private.</p>
+    <p id="dashboard-error" class="auth-error is-hidden" role="alert"></p>
+
+    <div class="stat-cards">
+      <div class="stat-card">
+        <div class="stat-label">Authorized Fans</div>
+        <div class="stat-value" id="stat-users">—</div>
+        <div class="stat-trend">Pre-saves captured</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Tracks in catalogue</div>
+        <div class="stat-value" id="stat-tracks">—</div>
+        <div class="stat-trend">Unique tracks</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Save Events</div>
+        <div class="stat-value" id="stat-events">—</div>
+        <div class="stat-trend" id="stat-events-breakdown">—</div>
+      </div>
+      <div class="stat-card alert-card">
+        <div class="stat-label">Alerts</div>
+        <div class="stat-value" id="stat-alerts">—</div>
+        <div class="stat-trend">Popularity is not collected</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2 class="panel-title" id="catalogue-heading">Catalogue</h2>
+      <div class="table-wrap">
+        <table class="data-table" id="tracks-table" aria-labelledby="catalogue-heading">
+          <thead>
+            <tr>
+              <th scope="col">Track</th>
+              <th scope="col">Release Date</th>
+              <th scope="col">Duration</th>
+            </tr>
+          </thead>
+          <tbody id="tracks-body">
+            <tr><td colspan="3" class="loading-cell">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2 class="panel-title">Recent Alerts</h2>
+      <div id="alerts-container" class="alerts-container">
+        <p class="loading-cell">Loading...</p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2 class="panel-title" id="fans-heading">Recent Pre-Saves</h2>
+      <div class="table-wrap">
+        <table class="data-table" id="users-table" aria-labelledby="fans-heading">
+          <thead>
+            <tr>
+              <th scope="col">Fan</th>
+              <th scope="col">Joined</th>
+            </tr>
+          </thead>
+          <tbody id="users-body">
+            <tr><td colspan="2" class="loading-cell">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>Juke The Movement × Spotify Accelerator</p>
+    <p><a href="/privacy">Privacy</a> · <a href="/account">Delete your data</a></p>
+  </footer>
+
+  <script src="/js/dashboard.js"></script>
+</body>
+</html>

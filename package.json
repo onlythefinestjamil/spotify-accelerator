@@ -1,25 +1,41 @@
 {
   "name": "spotify-accelerator",
   "version": "1.0.0",
-  "description": "Spotify Accelerator Platform for Juke The Movement — pre-save, auto-save, popularity monitoring, and stream dashboard",
+  "description": "Spotify Accelerator Platform for Juke The Movement — pre-save, auto-save, and a private dashboard",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
     "migrate": "node db.js migrate",
+    "migrate:drop-popularity": "node scripts/migrate-drop-popularity.js",
+    "migrate:clear-profile": "node scripts/migrate-clear-profile.js",
+    "prune:save-events": "node scripts/prune-save-events.js",
     "cron:daily": "node jobs/daily.js",
-    "deploy": "pm2 start ecosystem.config.js --env production"
+    "deploy": "pm2 start ecosystem.config.js --env production",
+    "test": "node --test",
+    "test:coverage": "node scripts/run-coverage.js",
+    "test:e2e": "playwright test",
+    "lint": "eslint .",
+    "check": "node scripts/syntax-check.js",
+    "backup": "node scripts/backup-sqlite.js",
+    "smoke": "node scripts/smoke-spotify.js"
   },
   "dependencies": {
-    "express": "^4.21.0",
-    "better-sqlite3": "^11.3.0",
     "axios": "^1.7.7",
-    "dotenv": "^16.4.5",
+    "better-sqlite3": "^12.11.1",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
-    "node-cron": "^3.0.3"
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0",
+    "node-cron": "^4.6.0"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": "20.x || 22.x || 24.x"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
   }
 }

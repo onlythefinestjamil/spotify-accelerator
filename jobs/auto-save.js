@@ -1,118 +1,107 @@
 /**
- * jobs/auto-save.js — THE FOREVER ENGINE
+ * jobs/auto-save.js
  *
- * 1. Refresh the "service" access token (using one of the stored refresh tokens, or
- *    Jamil's own if configured separately).
- * 2. Fetch all current Juke tracks from Spotify.
- * 3. Compare against DB — identify NEW tracks not yet in `saved_tracks`.
- * 4. For every NEW track: iterate ALL authorized users, refresh their token,
- *    and save the new track to their library.
- * 5. Update DB with the new track + record save events.
- *
- * This is the core value prop: every new release auto-saves to every fan's
- * library forever, without any action from the fan.
+ * Finds tracks that are not yet in the catalogue and saves them to every
+ * fan who has not deleted their connection. Fans stop receiving saves when
+ * their row and refresh token are deleted.
  */
 const spotify = require('../spotify');
 const db = require('../db');
+const logger = require('../logger');
+const { accessTokenForUser } = require('./refresh-user');
 
-async function getAccessToken() {
-  // Use the first available refresh token in the DB as the service token.
-  // In production, Jamil should also authorize so there's always at least one.
-  const users = db.getAllUsers();
+async function getAccessToken(api, store) {
+  const users = store.getAllUsers();
   if (users.length === 0) {
     throw new Error('No authorized users — cannot obtain access token');
   }
 
-  // Try each user's refresh token until one works
   for (const user of users) {
-    const refreshToken = db.getRefreshToken(user.id);
-    if (!refreshToken) continue;
     try {
-      const tokenData = await spotify.refreshAccessToken(refreshToken);
-      return { accessToken: tokenData.access_token, refUser: user };
-    } catch (e) {
-      console.error(`[auto-save] refresh failed for user ${user.spotify_id}:`, e.response?.data?.error || e.message);
+      const accessToken = await accessTokenForUser(user, api, store);
+      if (accessToken) return accessToken;
+    } catch (err) {
+      logger.error('auto-save refresh failed', {
+        spotifyId: user.spotify_id,
+        ...logger.errorFields(err),
+      });
     }
   }
   throw new Error('All refresh tokens failed');
 }
 
-async function runAutoSave() {
-  console.log('[auto-save] starting...');
+function recordOutcome(store, userId, trackId, status, error) {
+  store.recordSaveEvent(userId, trackId, status, error);
+}
 
-  const { accessToken } = await getAccessToken();
-  const knownTrackIds = db.getKnownTrackIds();
+async function runAutoSave(overrides = {}) {
+  const api = overrides.spotify || spotify;
+  const store = overrides.db || db;
+  logger.info('auto-save starting');
 
-  // Fetch all current artist tracks from Spotify
-  const allTracks = await spotify.getArtistTracks(accessToken, spotify.ARTIST_ID);
-
-  // Identify new tracks
-  const newTracks = allTracks.filter((t) => !knownTrackIds.has(t.id));
+  const accessToken = await getAccessToken(api, store);
+  const knownTrackIds = store.getKnownTrackIds();
+  const allTracks = spotify.dedupeTracks(await api.getArtistTracks(accessToken, api.ARTIST_ID));
+  const newTracks = allTracks.filter((track) => !knownTrackIds.has(track.id));
 
   if (newTracks.length === 0) {
-    console.log('[auto-save] no new tracks found');
-    // Still update popularity for existing tracks
-    const trackIds = allTracks.map((t) => t.id);
-    if (trackIds.length > 0) {
-      const popularityData = await spotify.getTracksPopularity(accessToken, trackIds);
-      for (const p of popularityData) {
-        db.recordPopularity(p.id, p.popularity);
-      }
-    }
-    return { newTracks: 0, saved: 0 };
+    logger.info('auto-save found no new tracks');
+    return { newTracks: 0, saved: 0, failed: 0 };
   }
 
-  console.log(`[auto-save] found ${newTracks.length} new track(s): ${newTracks.map((t) => t.name).join(', ')}`);
+  logger.info('auto-save found new tracks', { count: newTracks.length });
 
-  // Store new tracks in DB
-  for (const t of newTracks) {
-    db.upsertTrack(t);
-  }
+  for (const track of newTracks) store.upsertTrack(track);
 
-  // Save new tracks to ALL authorized users' libraries
-  const users = db.getAllUsers();
-  let savedCount = 0;
+  const users = store.getAllUsers();
+  let saved = 0;
+  let failed = 0;
 
   for (const user of users) {
-    const refreshToken = db.getRefreshToken(user.id);
-    if (!refreshToken) {
-      console.warn(`[auto-save] no refresh token for user ${user.spotify_id}, skipping`);
-      continue;
-    }
-
     try {
-      const userTokenData = await spotify.refreshAccessToken(refreshToken);
-      const userAccessToken = userTokenData.access_token;
-
-      const newTrackIds = newTracks.map((t) => t.id);
-      await spotify.saveTracks(userAccessToken, newTrackIds);
-
-      for (const t of newTracks) {
-        db.recordSaveEvent(user.id, t.id, 'success', null);
+      const userAccessToken = await accessTokenForUser(user, api, store);
+      if (!userAccessToken) {
+        logger.warn('auto-save skipped a fan with no refresh token', { spotifyId: user.spotify_id });
+        for (const track of newTracks) {
+          recordOutcome(store, user.id, track.id, 'failed', 'no_refresh_token');
+          failed += 1;
+        }
+        continue;
       }
 
-      db.updateUserLastAutoSave(user.id);
-      savedCount++;
-      console.log(`[auto-save] saved ${newTrackIds.length} track(s) for user ${user.spotify_id}`);
-    } catch (e) {
-      console.error(`[auto-save] failed for user ${user.spotify_id}:`, e.response?.data?.error || e.message);
-      for (const t of newTracks) {
-        db.recordSaveEvent(user.id, t.id, 'failed', e.message);
+      const result = await api.saveTracks(userAccessToken, newTracks.map((track) => track.id));
+      const outcome = spotify.partitionSaveIds(newTracks.map((track) => track.id), result);
+      const failedSet = new Set(outcome.failedIds);
+      for (const track of newTracks) {
+        if (failedSet.has(track.id)) {
+          recordOutcome(store, user.id, track.id, 'failed', 'spotify_rejected');
+          failed += 1;
+        } else {
+          recordOutcome(store, user.id, track.id, 'success', null);
+          saved += 1;
+        }
+      }
+
+      if (outcome.savedIds.length > 0) store.updateUserLastAutoSave(user.id);
+      logger.info('auto-save finished a fan', {
+        spotifyId: user.spotify_id,
+        saved: outcome.savedIds.length,
+        failed: outcome.failedIds.length,
+      });
+    } catch (err) {
+      logger.error('auto-save failed for a fan', {
+        spotifyId: user.spotify_id,
+        ...logger.errorFields(err),
+      });
+      for (const track of newTracks) {
+        recordOutcome(store, user.id, track.id, 'failed', 'save_failed');
+        failed += 1;
       }
     }
   }
 
-  // Also update popularity for all tracks
-  const trackIds = allTracks.map((t) => t.id);
-  if (trackIds.length > 0) {
-    const popularityData = await spotify.getTracksPopularity(accessToken, trackIds);
-    for (const p of popularityData) {
-      db.recordPopularity(p.id, p.popularity);
-    }
-  }
-
-  console.log(`[auto-save] complete: ${newTracks.length} new track(s), saved to ${savedCount} user(s)`);
-  return { newTracks: newTracks.length, saved: savedCount };
+  logger.info('auto-save complete', { newTracks: newTracks.length, saved, failed });
+  return { newTracks: newTracks.length, saved, failed };
 }
 
 module.exports = { runAutoSave };

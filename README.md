@@ -1,149 +1,94 @@
-# Juke The Movement — Spotify Accelerator Platform
+# Juke The Movement — Spotify pre-save
 
-A pre-save and auto-save web app that captures fans' Spotify authorization, follows the artist, saves all current tracks to their library, then **forever auto-saves every future release** via stored refresh tokens. Includes a popularity score monitor that triggers alerts when tracks hit algorithmic thresholds, and a stream dashboard.
+Fans authorize Spotify once. The server follows Juke The Movement, saves the current tracks to their library, and stores an encrypted refresh token. A daily job saves later releases until the fan deletes the connection at `/account`.
 
-## Features
+This repository is the Node, Express, and SQLite server. It is not the iOS or Android app. Saves and follows use Spotify's `PUT /me/library`. Track popularity is not collected, because Spotify removed that field.
 
-1. **Pre-Save Landing Page** — Fans authorize Spotify (follow + save all tracks)
-2. **OAuth Flow** — Stores encrypted refresh tokens in SQLite; immediately follows + saves
-3. **Auto-Save Forever** — Daily cron checks for new releases, saves to all authorized users
-4. **Popularity Monitor** — Every 6h, pulls popularity scores; alerts when any track hits 20+
-5. **Stream Dashboard** — Real-time stats: fans, tracks, save events, alerts, top tracks
-6. **Funnel to Artist App + Website** — Success page routes to app, shop, memberships, socials
+## Requirements
 
-## Tech Stack
+Node.js 20, 22, or 24. The app reads settings from the environment. Copy the names from `.env.example` and put the values in `.env`. Do not commit `.env`.
 
-- **Node.js + Express** — backend server
-- **SQLite** (better-sqlite3) — encrypted token storage
-- **Spotify Web API** — OAuth 2.0 authorization code flow with refresh tokens
-- **node-cron** — scheduled auto-save + popularity monitoring
-- **PM2** — process management on the droplet
-- **Nginx + Let's Encrypt** — reverse proxy + SSL
+Required before `npm start`:
 
-## Setup
+| Name | Purpose |
+| --- | --- |
+| `SPOTIFY_CLIENT_ID` | Spotify app client id |
+| `SPOTIFY_CLIENT_SECRET` | Spotify app client secret |
+| `TOKEN_ENCRYPTION_KEY` | 64 hex characters. `openssl rand -hex 32` |
 
-### 1. Create Spotify Developer App
+In production, `REDIRECT_URI_PROD` is also required. Leave `DASHBOARD_TOKEN` empty to keep `/dashboard` closed. The full list, including rate limits, timezone, and store links, is in `.env.example`.
 
-Go to [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard):
+Secret names, and only the names, are also listed in `HANDOFF.md`.
 
-- **App Name:** Juke The Movement Accelerator
-- **App Description:** Pre-save and follow platform for Juke The Movement
-- **Website:** https://jukethemovement.com
-- **Redirect URIs:**
-  - `http://127.0.0.1:3000/callback` (dev)
-  - `https://jukethemovement.com/callback` (prod)
-- **APIs:** Web API
-
-Copy the **Client ID** and **Client Secret**.
-
-### 2. Local Development
+## Local setup
 
 ```bash
-cd spotify-accelerator
-npm install
+npm ci
 cp .env.example .env
-# Fill in SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, TOKEN_ENCRYPTION_KEY
+# fill the required names above
 npm start
 ```
 
-Visit http://127.0.0.1:3000
+The process exits if a required value is missing or a value has the wrong shape. Open http://127.0.0.1:3000.
 
-### 3. Generate Encryption Key
+`npm run dev` restarts on file changes. `npm run cron:daily` runs auto-save once in the foreground.
 
-```bash
-openssl rand -hex 32
-```
-
-Put the output in `.env` as `TOKEN_ENCRYPTION_KEY`.
-
-### 4. Deploy to DigitalOcean
+## Tests
 
 ```bash
-# From local machine
-bash deploy/deploy.sh
+npm test
+npm run test:e2e
+npm run test:coverage
+npm run lint
+npm run check
+npm audit
 ```
 
-Or manual steps on the droplet:
+`npm test` is the Node test runner. Spotify is mocked. `npm run test:e2e` loads the pages in Chromium under the production content security policy. `npm run test:coverage` prints line, branch, and function coverage and fails if line coverage drops below 90%. `npm run check` is a syntax check. CI runs the browser suite, coverage, lint, the syntax check, and `npm audit` on Node 20, 22, and 24.
 
-```bash
-ssh root@129.212.181.255
-git clone https://github.com/onlythefinestjamil/spotify-accelerator.git /opt/spotify-accelerator
-cd /opt/spotify-accelerator
-npm ci --production
-cp .env.example .env
-# Edit .env with production credentials
-npm install -g pm2
-pm2 start ecosystem.config.js --env production
-pm2 save
-pm2 startup
-```
+`npm run smoke` is a manual live check. It is not part of CI. See [docs/smoke-test.md](docs/smoke-test.md).
 
-### 5. Nginx + SSL
+`/health` is `status: ok` when SQLite can be read. A failure is `status: error` with no path and no exception text.
 
-```bash
-apt install nginx certbot python3-certbot-nginx
-cp /opt/spotify-accelerator/deploy/nginx.conf /etc/nginx/sites-available/jukethemovement.com
-ln -s /etc/nginx/sites-available/jukethemovement.com /etc/nginx/sites-enabled/
-nginx -t && systemctl reload nginx
-certbot --nginx -d jukethemovement.com -d www.jukethemovement.com
-```
+Key rotation, restoring a backup, and a Spotify outage are in [docs/ops.md](docs/ops.md). Report a vulnerability using [SECURITY.md](SECURITY.md).
 
-## How It Works
+## Backup
 
-### Pre-Save Flow
-1. Fan visits the landing page and clicks "Follow + Pre-Save on Spotify"
-2. Spotify OAuth authorization with scopes: `user-library-modify`, `user-follow-modify`, `user-read-private`
-3. After authorization:
-   - Store encrypted refresh token in SQLite
-   - Follow Juke The Movement on Spotify
-   - Save ALL current tracks to the fan's library
-   - Redirect to success page with funnel CTAs
+`npm run backup` copies the SQLite file with the online backup API. It is not scheduled. See [docs/backup.md](docs/backup.md).
 
-### Auto-Save Forever
-- Daily cron (9 AM) fetches all Juke tracks from Spotify API
-- Compares against DB — identifies NEW tracks
-- For each new track: iterates ALL authorized users, refreshes their token, saves the track
-- Records save events for audit
+Startup does not delete old columns or old profile fields, and signing in again does not clear email, country, or plan. After you stop the server, `npm run migrate:clear-profile` and `npm run migrate:drop-popularity` each copy the database, check that copy, and then apply the change. They refuse to run while the database is open. See [docs/ops.md](docs/ops.md).
 
-### Popularity Monitor
-- Every 6 hours, pulls current popularity scores (0-100) for all Juke tracks
-- When any track hits **20+**: creates an alert
-- Alert signals it's time to scale Meta ads → push into Discover Weekly + Spotify Radio
-- Alerts visible on dashboard + optional webhook (Discord/slack)
+`SAVE_EVENT_RETENTION_DAYS` is unset by default, so save history stays until the fan deletes the account. Set a number of days to remove older save events only.
 
-### Dashboard
-- Public read-only at `/dashboard`
-- Shows: fan count, track count, save event stats, active alerts
-- Top tracks by popularity with visual bars
-- Recent pre-saves
-- Recent alerts log
+## What the pages do
 
-## Spotify Developer App
+- `/` starts Spotify authorization. If Spotify rejects an account that is not on the development-mode allowlist, the page says so. A development-mode app allows the owner and 5 other users.
+- `/success` reports the real follow and save result.
+- `/privacy` says what is stored, how long it is kept, how to delete it, and who to contact. Until `CONTACT_EMAIL` is set, the contact line is a placeholder marked TODO for Jamil.
+- `/account` deletes the stored Spotify connection. The form includes a security token in addition to the `SameSite=Lax` cookie.
+- `/dashboard` is private. Login is rate-limited and uses the same security token. The session cookie is random. It is not `DASHBOARD_TOKEN`.
+
+## Deploy
+
+These steps are documentation. Nothing in this repo runs them, and this pass did not deploy, publish, or build a release.
+
+1. Set `DROPLET_IP` and `SSH_USER` in the environment of the machine you deploy from. Do not commit them.
+2. On the server, create `/opt/spotify-accelerator/.env` from `.env.example` with production values. Set `NODE_ENV=production` and `REDIRECT_URI_PROD`.
+3. From a checkout of this repo, run `bash deploy/deploy.sh`. It syncs files over SSH, runs `npm ci --production`, and reloads PM2. It does not print secret values from `.env`.
+4. Point DNS at the host, install nginx, copy `deploy/nginx.conf`, and run certbot for `jukethemovement.com` and `www.jukethemovement.com`.
+5. Confirm `/health` returns `status: ok`, then try one real authorization with an allowlisted Premium account.
+
+PM2 is started from `ecosystem.config.js`. Nginx already sends HSTS. The Node process also sends a content security policy and the other response headers.
+
+## Spotify app
 
 | Field | Value |
-|-------|-------|
-| App Name | Juke The Movement Accelerator |
-| Description | Pre-save and follow platform for Juke The Movement |
+| --- | --- |
 | Redirect URIs | `http://127.0.0.1:3000/callback`, `https://jukethemovement.com/callback` |
-| Website | https://jukethemovement.com |
-| API | Web API |
+| Scopes | `user-library-modify`, `user-follow-modify` |
+| Artist | [open.spotify.com/artist/1dQXIw1Lu5KKCulsfnj0pn](https://open.spotify.com/artist/1dQXIw1Lu5KKCulsfnj0pn) |
 
-## Artist Info
-
-- **Spotify:** [open.spotify.com/artist/1dQXIw1Lu5KKCulsfnj0pn](https://open.spotify.com/artist/1dQXIw1Lu5KKCulsfnj0pn)
-- **Artist ID:** `1dQXIw1Lu5KKCulsfnj0pn`
-- **Distribution:** UnitedMasters
-- **Publishing:** ASCAP
-- **Website:** [jukethemovement.com](https://jukethemovement.com)
-- **Shop:** [shoponlythefinest.com](https://shoponlythefinest.com)
-
-## Compliance
-
-- Authorized under Spotify's Developer Terms of Service
-- No fake streams, no bots, no manipulation
-- Users explicitly authorize via OAuth — transparent consent
-- Refresh tokens encrypted at rest (AES-256-GCM)
-- No data sold or shared with third parties
+Development mode, since March 9, 2026, requires a Premium owner and caps the app at the owner plus 5 allowlisted users. A public pre-save needs extended quota mode. The old save, follow, and popularity endpoints removed in February 2026 are not called.
 
 ## License
 

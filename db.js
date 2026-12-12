@@ -6,10 +6,25 @@ const Database = require('better-sqlite3');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const logger = require('./logger');
 require('dotenv').config();
 
 const DB_PATH = process.env.DB_PATH || './data/accelerator.db';
-const ENCRYPTION_KEY = process.env.TOKEN_ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex');
+
+// Fail closed. A missing key used to fall back to a new random key on every
+// boot, which made stored refresh tokens unreadable. A short key throws inside
+// AES-GCM. Refuse to start in either case.
+function assertEncryptionKey(value) {
+  const key = typeof value === 'string' ? value.trim() : '';
+  if (!/^[0-9a-fA-F]{64}$/.test(key)) {
+    throw new Error(
+      'TOKEN_ENCRYPTION_KEY must be a 64-character hex string (32 bytes). The server will not start with a missing, short, or randomly generated key. Generate one with: openssl rand -hex 32',
+    );
+  }
+  return key;
+}
+
+const ENCRYPTION_KEY = assertEncryptionKey(process.env.TOKEN_ENCRYPTION_KEY);
 
 // Ensure data directory exists
 const dbDir = path.dirname(DB_PATH);
@@ -19,6 +34,7 @@ if (dbDir && !fs.existsSync(dbDir)) {
 
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
 
 // ---------------------------------------------------------------------------
 // Encryption helpers — AES-256-GCM for refresh tokens at rest
@@ -29,6 +45,7 @@ function encrypt(text) {
     'aes-256-gcm',
     Buffer.from(ENCRYPTION_KEY, 'hex'),
     iv,
+    { authTagLength: 16 },
   );
   let encrypted = cipher.update(text, 'utf8');
   encrypted = Buffer.concat([encrypted, cipher.final()]);
@@ -37,17 +54,29 @@ function encrypt(text) {
 }
 
 function decrypt(encryptedString) {
-  const [ivHex, dataHex, tagHex] = encryptedString.split(':');
-  if (!ivHex || !dataHex || !tagHex) return null;
-  const decipher = crypto.createDecipheriv(
-    'aes-256-gcm',
-    Buffer.from(ENCRYPTION_KEY, 'hex'),
-    Buffer.from(ivHex, 'hex'),
-  );
-  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-  let decrypted = decipher.update(Buffer.from(dataHex, 'hex'));
-  decrypted = Buffer.concat([decrypted, decipher.final()]);
-  return decrypted.toString('utf8');
+  try {
+    if (typeof encryptedString !== 'string' || !encryptedString) return null;
+    const parts = encryptedString.split(':');
+    if (parts.length !== 3) return null;
+    const [ivHex, dataHex, tagHex] = parts;
+    // A short GCM tag is not authenticated. Require the 16-byte tag this app writes.
+    if (!/^[0-9a-fA-F]{32}$/.test(ivHex)) return null;
+    if (!/^[0-9a-fA-F]+$/.test(dataHex) || dataHex.length % 2 !== 0) return null;
+    if (!/^[0-9a-fA-F]{32}$/.test(tagHex)) return null;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      Buffer.from(ENCRYPTION_KEY, 'hex'),
+      Buffer.from(ivHex, 'hex'),
+      { authTagLength: 16 },
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    let decrypted = decipher.update(Buffer.from(dataHex, 'hex'));
+    decrypted = Buffer.concat([decrypted, decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch {
+    logger.error('refresh token could not be decrypted');
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -60,13 +89,14 @@ function migrate() {
       spotify_id TEXT UNIQUE NOT NULL,
       display_name TEXT,
       email TEXT,
-      refresh_token_enc TEXT NOT NULL,
+      refresh_token_enc TEXT,
       country TEXT,
       product TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
       last_auto_save DATETIME,
-      follower_count INTEGER DEFAULT 0
+      follower_count INTEGER DEFAULT 0,
+      session_token_hash TEXT
     );
 
     CREATE TABLE IF NOT EXISTS saved_tracks (
@@ -76,7 +106,6 @@ function migrate() {
       track_uri TEXT NOT NULL,
       album_id TEXT,
       release_date TEXT,
-      popularity INTEGER DEFAULT 0,
       duration_ms INTEGER,
       first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       last_checked DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -94,14 +123,6 @@ function migrate() {
       FOREIGN KEY (track_id) REFERENCES saved_tracks(track_id)
     );
 
-    CREATE TABLE IF NOT EXISTS popularity_snapshots (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      track_id TEXT NOT NULL,
-      popularity INTEGER NOT NULL,
-      snapshot_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (track_id) REFERENCES saved_tracks(track_id)
-    );
-
     CREATE TABLE IF NOT EXISTS alerts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       track_id TEXT,
@@ -114,9 +135,46 @@ function migrate() {
 
     CREATE INDEX IF NOT EXISTS idx_saved_tracks_release ON saved_tracks(release_date);
     CREATE INDEX IF NOT EXISTS idx_save_events_user ON save_events(user_id);
-    CREATE INDEX IF NOT EXISTS idx_popularity_track ON popularity_snapshots(track_id);
+
+    CREATE TABLE IF NOT EXISTS dashboard_sessions (
+      token_hash TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
-  console.log('[db] migration complete');
+
+  const userColumns = db.prepare('PRAGMA table_info(users)').all();
+  if (!userColumns.some((column) => column.name === 'session_token_hash')) {
+    db.exec('ALTER TABLE users ADD COLUMN session_token_hash TEXT');
+  }
+  noteLegacySchema();
+  logger.info('database migration complete');
+}
+
+// Old popularity storage and old profile columns are left in place.
+// Dropping them or clearing them is npm run migrate:drop-popularity and
+// npm run migrate:clear-profile, after a backup. See docs/ops.md.
+function noteLegacySchema() {
+  const userColumns = db.prepare('PRAGMA table_info(users)').all();
+  const token = userColumns.find((column) => column.name === 'refresh_token_enc');
+  const names = new Set(userColumns.map((column) => column.name));
+  if (token && token.notnull === 1) {
+    logger.info('legacy users table still requires a refresh token; run npm run migrate:clear-profile when ready');
+  } else if (names.has('email') || names.has('country') || names.has('product')) {
+    const stale = db.prepare(`
+      SELECT 1 AS hit FROM users
+      WHERE email IS NOT NULL OR country IS NOT NULL OR product IS NOT NULL
+      LIMIT 1
+    `).get();
+    if (stale) {
+      logger.info('stored email, country, or plan rows are still present; run npm run migrate:clear-profile when ready');
+    }
+  }
+  const trackColumns = db.prepare('PRAGMA table_info(saved_tracks)').all();
+  const snapshots = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'popularity_snapshots'").get();
+  if (snapshots || trackColumns.some((column) => column.name === 'popularity')) {
+    logger.info('popularity column or snapshot table is still present and ignored; run npm run migrate:drop-popularity when ready');
+  }
 }
 
 migrate();
@@ -130,26 +188,37 @@ module.exports = {
   decrypt,
 
   // ---- Users ----
-  upsertUser(spotifyId, { displayName, email, refreshToken, country, product }) {
-    const enc = encrypt(refreshToken);
+  upsertUser(spotifyId, { displayName, refreshToken } = {}) {
+    const enc = typeof refreshToken === 'string' && refreshToken.length > 0
+      ? encrypt(refreshToken)
+      : null;
     const existing = db.prepare('SELECT id FROM users WHERE spotify_id = ?').get(spotifyId);
     if (existing) {
-      db.prepare(`
-        UPDATE users SET
-          display_name = COALESCE(?, display_name),
-          email = COALESCE(?, email),
-          refresh_token_enc = ?,
-          country = COALESCE(?, country),
-          product = COALESCE(?, product),
-          last_seen = CURRENT_TIMESTAMP
-        WHERE spotify_id = ?
-      `).run(displayName, email, enc, country, product, spotifyId);
+      // Leave email, country, and plan alone. Clearing them is
+      // npm run migrate:clear-profile, after a backup. A returning fan
+      // must not wipe those fields as a side effect of signing in.
+      if (enc) {
+        db.prepare(`
+          UPDATE users SET
+            display_name = COALESCE(?, display_name),
+            refresh_token_enc = ?,
+            last_seen = CURRENT_TIMESTAMP
+          WHERE spotify_id = ?
+        `).run(displayName || null, enc, spotifyId);
+      } else {
+        db.prepare(`
+          UPDATE users SET
+            display_name = COALESCE(?, display_name),
+            last_seen = CURRENT_TIMESTAMP
+          WHERE spotify_id = ?
+        `).run(displayName || null, spotifyId);
+      }
       return existing.id;
     }
     const result = db.prepare(`
       INSERT INTO users (spotify_id, display_name, email, refresh_token_enc, country, product)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(spotifyId, displayName, email, enc, country, product);
+      VALUES (?, ?, NULL, ?, NULL, NULL)
+    `).run(spotifyId, displayName || null, enc);
     return result.lastInsertRowid;
   },
 
@@ -166,7 +235,7 @@ module.exports = {
   },
 
   getAllUsers() {
-    return db.prepare('SELECT id, spotify_id, display_name, email, country, product, created_at, last_seen, last_auto_save FROM users').all();
+    return db.prepare('SELECT id, spotify_id, display_name, created_at, last_seen, last_auto_save FROM users').all();
   },
 
   getUserIdCount() {
@@ -177,22 +246,75 @@ module.exports = {
     db.prepare('UPDATE users SET last_auto_save = CURRENT_TIMESTAMP WHERE id = ?').run(userId);
   },
 
+  updateRefreshToken(userId, refreshToken) {
+    if (!refreshToken) return false;
+    const enc = encrypt(refreshToken);
+    const result = db.prepare('UPDATE users SET refresh_token_enc = ? WHERE id = ?').run(enc, userId);
+    return result.changes > 0;
+  },
+
+  deleteUserBySpotifyId(spotifyId) {
+    const user = db.prepare('SELECT id FROM users WHERE spotify_id = ?').get(spotifyId);
+    if (!user) return false;
+    const remove = db.transaction((id) => {
+      db.prepare('DELETE FROM save_events WHERE user_id = ?').run(id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    });
+    remove(user.id);
+    return true;
+  },
+
+  createSession(userId) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    db.prepare('UPDATE users SET session_token_hash = ? WHERE id = ?').run(hash, userId);
+    return token;
+  },
+
+  userForSession(token) {
+    if (!token || typeof token !== 'string') return null;
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    return db.prepare(
+      'SELECT id, spotify_id FROM users WHERE session_token_hash = ?',
+    ).get(hash) || null;
+  },
+
+  // One dashboard session. A new login replaces the previous cookie.
+  // The cookie value is random. The raw DASHBOARD_TOKEN is not stored.
+  createDashboardSession(ttlMs = 12 * 60 * 60 * 1000) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    const expiresAt = Date.now() + ttlMs;
+    const replace = db.transaction(() => {
+      db.prepare('DELETE FROM dashboard_sessions').run();
+      db.prepare('INSERT INTO dashboard_sessions (token_hash, expires_at) VALUES (?, ?)').run(hash, expiresAt);
+    });
+    replace();
+    return token;
+  },
+
+  dashboardSessionValid(token) {
+    if (!token || typeof token !== 'string') return false;
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    const row = db.prepare('SELECT expires_at FROM dashboard_sessions WHERE token_hash = ?').get(hash);
+    return Boolean(row && Number(row.expires_at) > Date.now());
+  },
+
   // ---- Tracks ----
   upsertTrack(track) {
     db.prepare(`
-      INSERT INTO saved_tracks (track_id, track_name, track_uri, album_id, release_date, popularity, duration_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO saved_tracks (track_id, track_name, track_uri, album_id, release_date, duration_ms)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(track_id) DO UPDATE SET
         track_name = COALESCE(excluded.track_name, saved_tracks.track_name),
         track_uri = COALESCE(excluded.track_uri, saved_tracks.track_uri),
         album_id = COALESCE(excluded.album_id, saved_tracks.album_id),
         release_date = COALESCE(excluded.release_date, saved_tracks.release_date),
-        popularity = excluded.popularity,
         duration_ms = COALESCE(excluded.duration_ms, saved_tracks.duration_ms),
         last_checked = CURRENT_TIMESTAMP
     `).run(
       track.id, track.name, track.uri,
-      track.album_id, track.release_date, track.popularity || 0,
+      track.album_id, track.release_date,
       track.duration_ms,
     );
   },
@@ -224,44 +346,14 @@ module.exports = {
 
   getSaveEventStats() {
     const total = db.prepare('SELECT COUNT(*) as count FROM save_events').get().count;
-    const success = db.prepare("SELECT COUNT(*) as count FROM save_events WHERE status = 'success'").get().count;
+    const succeeded = db.prepare("SELECT COUNT(*) as count FROM save_events WHERE status = 'success'").get().count;
     const pending = db.prepare("SELECT COUNT(*) as count FROM save_events WHERE status = 'pending'").get().count;
     const failed = db.prepare("SELECT COUNT(*) as count FROM save_events WHERE status = 'failed'").get().count;
-    return { total, success, pending, failed };
-  },
-
-  // ---- Popularity snapshots ----
-  recordPopularity(trackId, popularity) {
-    db.prepare(`
-      INSERT INTO popularity_snapshots (track_id, popularity)
-      VALUES (?, ?)
-    `).run(trackId, popularity);
-    db.prepare('UPDATE saved_tracks SET popularity = ? WHERE track_id = ?').run(popularity, trackId);
-  },
-
-  getPopularityHistory(trackId) {
-    return db.prepare(`
-      SELECT popularity, snapshot_at FROM popularity_snapshots
-      WHERE track_id = ? ORDER BY snapshot_at ASC
-    `).all(trackId);
+    return { total, succeeded, pending, failed };
   },
 
   // ---- Alerts ----
-  recordAlert(alertType, trackId, trackName, message) {
-    db.prepare(`
-      INSERT INTO alerts (alert_type, track_id, track_name, message)
-      VALUES (?, ?, ?, ?)
-    `).run(alertType, trackId, trackName, message);
-  },
-
-  getUnnotifiedAlerts() {
-    return db.prepare('SELECT * FROM alerts WHERE notified = 0 ORDER BY triggered_at DESC').all();
-  },
-
-  markAlertsNotified() {
-    db.prepare('UPDATE alerts SET notified = 1 WHERE notified = 0').run();
-  },
-
+  // Old popularity checks wrote these rows. Nothing new is inserted.
   getRecentAlerts(limit = 20) {
     return db.prepare('SELECT * FROM alerts ORDER BY triggered_at DESC LIMIT ?').all(limit);
   },
@@ -270,16 +362,16 @@ module.exports = {
   getDashboardStats() {
     const userCount = this.getUserIdCount();
     const trackCount = db.prepare('SELECT COUNT(*) as count FROM saved_tracks').get().count;
-    const eventStats = this.getSaveEventStats();
+    const saves = this.getSaveEventStats();
     const topTracks = db.prepare(`
-      SELECT track_id, track_name, popularity, release_date
-      FROM saved_tracks ORDER BY popularity DESC LIMIT 10
+      SELECT track_id, track_name, release_date, duration_ms
+      FROM saved_tracks ORDER BY release_date DESC LIMIT 10
     `).all();
     const recentUsers = db.prepare(`
-      SELECT display_name, country, product, created_at
+      SELECT display_name, created_at
       FROM users ORDER BY created_at DESC LIMIT 10
     `).all();
     const alertCount = db.prepare('SELECT COUNT(*) as count FROM alerts WHERE notified = 0').get().count;
-    return { userCount, trackCount, ...eventStats, topTracks, recentUsers, alertCount };
+    return { userCount, trackCount, saves, topTracks, recentUsers, alertCount };
   },
 };

@@ -1,45 +1,54 @@
 /**
  * jobs/cron.js — Starts scheduled background jobs on the same process.
  *
- * 1. Auto-save: every 24h, check for new Juke releases and save to all authorized users.
- * 2. Popularity monitor: every 6h, pull track popularity and alert when any hits 20+.
+ * Auto-save runs daily at 09:00 in CRON_TIMEZONE.
+ * startCronJobs() returns a handle. shutdown calls stop() so the timers end.
  */
 const cron = require('node-cron');
+const logger = require('../logger');
 const { runAutoSave } = require('./auto-save');
-const { runPopularityMonitor } = require('./popularity-monitor');
+const { pruneSaveEventsIfConfigured } = require('../retention');
+const db = require('../db');
+
+async function runScheduled() {
+  try {
+    await runAutoSave();
+  } catch (err) {
+    logger.error('cron auto-save failed', logger.errorFields(err));
+  }
+  try {
+    pruneSaveEventsIfConfigured(db.db);
+  } catch (err) {
+    logger.error('cron save-event prune failed', logger.errorFields(err));
+  }
+}
 
 function startCronJobs() {
-  // Auto-save new releases — daily at 9 AM
-  cron.schedule('0 9 * * *', async () => {
-    console.log('[cron] running daily auto-save');
-    try {
-      await runAutoSave();
-    } catch (e) {
-      console.error('[cron] auto-save error:', e.message);
-    }
-  });
+  const timezone = process.env.CRON_TIMEZONE || 'America/New_York';
+  const options = { timezone, noOverlap: true };
+  const tasks = [];
 
-  // Popularity monitor — every 6 hours
-  cron.schedule('0 */6 * * *', async () => {
-    console.log('[cron] running popularity monitor');
-    try {
-      await runPopularityMonitor();
-    } catch (e) {
-      console.error('[cron] popularity monitor error:', e.message);
-    }
-  });
+  tasks.push(cron.schedule('0 9 * * *', async () => {
+    logger.info('cron running auto-save');
+    await runScheduled();
+  }, options));
 
-  // Also run auto-save + popularity on startup so data is fresh immediately
-  setTimeout(async () => {
-    try {
-      await runAutoSave();
-      await runPopularityMonitor();
-    } catch (e) {
-      console.error('[cron] startup run error:', e.message);
-    }
-  }, 5000);
+  const delay = Number(process.env.CRON_STARTUP_DELAY_MS ?? 5000);
+  const startupTimer = setTimeout(() => {
+    runScheduled();
+  }, Number.isFinite(delay) && delay >= 0 ? delay : 5000);
 
-  console.log('[cron] jobs scheduled: auto-save (9 AM daily), popularity (6h)');
+  logger.info('cron scheduled', { timezone });
+
+  return {
+    stop() {
+      clearTimeout(startupTimer);
+      for (const task of tasks) {
+        task.stop();
+        if (typeof task.destroy === 'function') task.destroy();
+      }
+    },
+  };
 }
 
 module.exports = { startCronJobs };

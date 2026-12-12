@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22, 24]
+    steps:
+      # v4 of these actions runs on Node 20 and warns on current GitHub-hosted
+      # runners, which use Node 24. v7 is the current major and runs on Node 24.
+      # This workflow does not use pull_request_target.
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run test:e2e
+      - run: npm run test:coverage
+      - run: npm run lint
+      - run: npm run check
+      - run: npm audit
