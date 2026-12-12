@@ -38,9 +38,7 @@ describe('config', () => {
       PORT: 'nope',
       SPOTIFY_MARKET: 'USA',
       CRON_TIMEZONE: 'Not/AZone',
-      POPULARITY_MONITOR: 'maybe',
       LOG_LEVEL: 'loud',
-      ALERT_WEBHOOK_URL: `http://hooks.example/${secret}`,
       CONTACT_EMAIL: 'not-an-email',
       CORS_ORIGINS: 'https://ok.example, javascript:alert(1)',
       PUBLIC_BASE_URL: 'not-a-url',
@@ -54,9 +52,7 @@ describe('config', () => {
       assert.match(err.message, /PORT/);
       assert.match(err.message, /SPOTIFY_MARKET/);
       assert.match(err.message, /CRON_TIMEZONE/);
-      assert.match(err.message, /POPULARITY_MONITOR/);
       assert.match(err.message, /LOG_LEVEL/);
-      assert.match(err.message, /ALERT_WEBHOOK_URL/);
       assert.match(err.message, /CONTACT_EMAIL/);
       assert.match(err.message, /CORS_ORIGINS/);
       assert.match(err.message, /PUBLIC_BASE_URL/);

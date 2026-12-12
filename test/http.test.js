@@ -399,7 +399,7 @@ describe('http', { concurrency: false }, () => {
     assert.match(dashboardJs, /escapeHtml\(user\.display_name/);
     assert.match(dashboardJs, /saves\.succeeded/);
     assert.match(dashboard, /src="\/js\/dashboard.js"/);
-    assert.match(dashboard, /Popularity monitor is off/);
+    assert.match(dashboard, /Popularity is not collected/);
     assert.doesNotMatch(dashboard, /<th>Country<\/th>/);
     assert.doesNotMatch(dashboard, /<th>Plan<\/th>/);
     assert.doesNotMatch(dashboard, /fonts\.googleapis\.com/);

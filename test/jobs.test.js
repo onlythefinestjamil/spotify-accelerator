@@ -9,16 +9,11 @@ process.env.TOKEN_ENCRYPTION_KEY = 'ef'.repeat(32);
 process.env.DB_PATH = path.join(dataDir, 'test.db');
 process.env.NODE_ENV = 'test';
 process.env.SPOTIFY_ARTIST_ID = 'artist123';
-delete process.env.ALERT_WEBHOOK_URL;
-delete process.env.POPULARITY_MONITOR;
-
 const db = require('../db');
 const { runAutoSave } = require('../jobs/auto-save');
-const { runPopularityMonitor } = require('../jobs/popularity-monitor');
 
 function resetTables() {
   db.db.exec('DELETE FROM save_events');
-  db.db.exec('DELETE FROM popularity_snapshots');
   db.db.exec('DELETE FROM alerts');
   db.db.exec('DELETE FROM saved_tracks');
   db.db.exec('DELETE FROM users');
@@ -46,7 +41,6 @@ describe('background jobs', { concurrency: false }, () => {
   it('stores a rotated refresh token and counts a successful save', async () => {
     resetTables();
     user('saver');
-    let popularityCalls = 0;
     const api = {
       ARTIST_ID: 'artist123',
       async refreshAccessToken() {
@@ -58,15 +52,10 @@ describe('background jobs', { concurrency: false }, () => {
       async saveTracks() {
         return { savedIds: ['t1'], failedIds: [] };
       },
-      async getTracksPopularity() {
-        popularityCalls += 1;
-        throw new Error('popularity endpoint was removed');
-      },
     };
 
     const result = await runAutoSave({ spotify: api, db });
     assert.deepEqual(result, { newTracks: 1, saved: 1, failed: 0 });
-    assert.equal(popularityCalls, 0);
     const row = db.db.prepare('SELECT id FROM users WHERE spotify_id = ?').get('saver');
     assert.equal(db.getRefreshToken(row.id), 'rotated-token');
     const event = db.db.prepare('SELECT status FROM save_events WHERE user_id = ?').get(row.id);
@@ -131,48 +120,6 @@ describe('background jobs', { concurrency: false }, () => {
     const event = db.db.prepare('SELECT status, error FROM save_events').get();
     assert.equal(event.status, 'failed');
     assert.equal(event.error, 'save_failed');
-  });
-
-  it('does not call Spotify when the popularity monitor is off', async () => {
-    delete process.env.POPULARITY_MONITOR;
-    resetTables();
-    user('watcher');
-    const api = {
-      async refreshAccessToken() {
-        throw new Error('should not refresh');
-      },
-      async getArtistTracks() {
-        throw new Error('should not list tracks');
-      },
-      async getTracksPopularity() {
-        throw new Error('should not read popularity');
-      },
-    };
-    const result = await runPopularityMonitor({ spotify: api, db });
-    assert.deepEqual(result, { checked: 0, alerts: 0, enabled: false });
-    const alerts = db.db.prepare('SELECT COUNT(*) AS count FROM alerts').get().count;
-    assert.equal(alerts, 0);
-  });
-
-  it('does not call removed popularity endpoints when the flag is on', async () => {
-    process.env.POPULARITY_MONITOR = '1';
-    try {
-      const api = {
-        async getTracksPopularity() {
-          throw new Error('GET /tracks was removed');
-        },
-        async getArtistTracks() {
-          throw new Error('should not fetch a catalogue for popularity');
-        },
-      };
-      const result = await runPopularityMonitor({ spotify: api, db });
-      assert.equal(result.enabled, true);
-      assert.equal(result.checked, 0);
-      assert.equal(result.alerts, 0);
-      assert.equal(result.skipped, 'popularity_removed');
-    } finally {
-      delete process.env.POPULARITY_MONITOR;
-    }
   });
 
   after(() => {

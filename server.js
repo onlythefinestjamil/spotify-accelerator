@@ -5,7 +5,7 @@
  *  1. Fans authorize Spotify (follow + save tracks)
  *  2. Refresh tokens stored encrypted in SQLite
  *  3. Daily cron auto-saves new releases until the fan deletes their connection
- *  4. Popularity alerts stay off (Spotify removed the popularity field)
+ *  4. Track popularity is not collected (Spotify removed the field)
  *  5. Private dashboard shows save stats. The login cookie is a random session id
  *  6. Funnels to artist app, website, shop, memberships
  */

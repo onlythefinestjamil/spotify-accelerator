@@ -106,7 +106,6 @@ function migrate() {
       track_uri TEXT NOT NULL,
       album_id TEXT,
       release_date TEXT,
-      popularity INTEGER DEFAULT 0,
       duration_ms INTEGER,
       first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       last_checked DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -124,14 +123,6 @@ function migrate() {
       FOREIGN KEY (track_id) REFERENCES saved_tracks(track_id)
     );
 
-    CREATE TABLE IF NOT EXISTS popularity_snapshots (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      track_id TEXT NOT NULL,
-      popularity INTEGER NOT NULL,
-      snapshot_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (track_id) REFERENCES saved_tracks(track_id)
-    );
-
     CREATE TABLE IF NOT EXISTS alerts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       track_id TEXT,
@@ -144,7 +135,6 @@ function migrate() {
 
     CREATE INDEX IF NOT EXISTS idx_saved_tracks_release ON saved_tracks(release_date);
     CREATE INDEX IF NOT EXISTS idx_save_events_user ON save_events(user_id);
-    CREATE INDEX IF NOT EXISTS idx_popularity_track ON popularity_snapshots(track_id);
 
     CREATE TABLE IF NOT EXISTS dashboard_sessions (
       token_hash TEXT PRIMARY KEY,
@@ -158,7 +148,22 @@ function migrate() {
     db.exec('ALTER TABLE users ADD COLUMN session_token_hash TEXT');
   }
   relaxUserColumns();
+  retirePopularity();
   logger.info('database migration complete');
+}
+
+// Spotify removed track popularity. Drop the catalogue column and the
+// snapshot table. Users, refresh tokens, and save events stay.
+function retirePopularity() {
+  db.exec('DROP TABLE IF EXISTS popularity_snapshots');
+  const columns = db.prepare('PRAGMA table_info(saved_tracks)').all();
+  if (!columns.some((column) => column.name === 'popularity')) return;
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.exec('ALTER TABLE saved_tracks DROP COLUMN popularity');
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
 }
 
 // Older databases required a refresh token and stored email, country, and
@@ -339,19 +344,18 @@ module.exports = {
   // ---- Tracks ----
   upsertTrack(track) {
     db.prepare(`
-      INSERT INTO saved_tracks (track_id, track_name, track_uri, album_id, release_date, popularity, duration_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO saved_tracks (track_id, track_name, track_uri, album_id, release_date, duration_ms)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(track_id) DO UPDATE SET
         track_name = COALESCE(excluded.track_name, saved_tracks.track_name),
         track_uri = COALESCE(excluded.track_uri, saved_tracks.track_uri),
         album_id = COALESCE(excluded.album_id, saved_tracks.album_id),
         release_date = COALESCE(excluded.release_date, saved_tracks.release_date),
-        popularity = excluded.popularity,
         duration_ms = COALESCE(excluded.duration_ms, saved_tracks.duration_ms),
         last_checked = CURRENT_TIMESTAMP
     `).run(
       track.id, track.name, track.uri,
-      track.album_id, track.release_date, track.popularity || 0,
+      track.album_id, track.release_date,
       track.duration_ms,
     );
   },
@@ -389,47 +393,10 @@ module.exports = {
     return { total, succeeded, pending, failed };
   },
 
-  // ---- Popularity snapshots ----
-  recordPopularity(trackId, popularity) {
-    db.prepare(`
-      INSERT INTO popularity_snapshots (track_id, popularity)
-      VALUES (?, ?)
-    `).run(trackId, popularity);
-    db.prepare('UPDATE saved_tracks SET popularity = ? WHERE track_id = ?').run(popularity, trackId);
-  },
-
-  getPopularityHistory(trackId) {
-    return db.prepare(`
-      SELECT popularity, snapshot_at FROM popularity_snapshots
-      WHERE track_id = ? ORDER BY snapshot_at ASC
-    `).all(trackId);
-  },
-
   // ---- Alerts ----
-  recordAlert(alertType, trackId, trackName, message) {
-    db.prepare(`
-      INSERT INTO alerts (alert_type, track_id, track_name, message)
-      VALUES (?, ?, ?, ?)
-    `).run(alertType, trackId, trackName, message);
-  },
-
-  getUnnotifiedAlerts() {
-    return db.prepare('SELECT * FROM alerts WHERE notified = 0 ORDER BY triggered_at DESC').all();
-  },
-
-  markAlertsNotified() {
-    db.prepare('UPDATE alerts SET notified = 1 WHERE notified = 0').run();
-  },
-
+  // Old popularity checks wrote these rows. Nothing new is inserted.
   getRecentAlerts(limit = 20) {
     return db.prepare('SELECT * FROM alerts ORDER BY triggered_at DESC LIMIT ?').all(limit);
-  },
-
-  hasAlert(trackId, alertType) {
-    const row = db.prepare(
-      'SELECT id FROM alerts WHERE track_id = ? AND alert_type = ? LIMIT 1',
-    ).get(trackId, alertType);
-    return Boolean(row);
   },
 
   // ---- Dashboard stats ----

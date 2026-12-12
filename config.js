@@ -5,7 +5,6 @@
  */
 
 const NODE_ENVS = new Set(['development', 'production', 'test']);
-const POPULARITY = new Set(['', '0', '1', 'true', 'false', 'yes', 'no', 'on', 'off']);
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error']);
 
 function isHttpUrl(value, { httpsOnly = false } = {}) {
@@ -108,11 +107,6 @@ function validateConfig(env = process.env) {
     errors.push('CRON_TIMEZONE must be an IANA timezone name, such as America/New_York');
   }
 
-  const popularity = String(env.POPULARITY_MONITOR || '').trim().toLowerCase();
-  if (!POPULARITY.has(popularity)) {
-    errors.push('POPULARITY_MONITOR must be empty or one of 1, true, yes, on, 0, false, no, off');
-  }
-
   const logLevel = String(env.LOG_LEVEL || '').trim().toLowerCase();
   if (logLevel && !LOG_LEVELS.has(logLevel)) {
     errors.push('LOG_LEVEL must be debug, info, warn, or error');
@@ -139,11 +133,6 @@ function validateConfig(env = process.env) {
   for (const name of urlNames) {
     const value = String(env[name] || '').trim();
     if (value && !isHttpUrl(value)) errors.push(`${name} must be an http or https URL`);
-  }
-
-  const webhook = String(env.ALERT_WEBHOOK_URL || '').trim();
-  if (webhook && !isHttpUrl(webhook, { httpsOnly: true })) {
-    errors.push('ALERT_WEBHOOK_URL must be an https URL');
   }
 
   const contact = String(env.CONTACT_EMAIL || '').trim();

@@ -164,6 +164,12 @@ describe('encryption key fails closed', () => {
           FOREIGN KEY (track_id) REFERENCES saved_tracks(track_id)
         );
         INSERT INTO save_events (user_id, track_id, status) VALUES (1, 't-old', 'success');
+        CREATE TABLE popularity_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          track_id TEXT NOT NULL,
+          popularity INTEGER NOT NULL
+        );
+        INSERT INTO popularity_snapshots (track_id, popularity) VALUES ('t-old', 40);
       \`);
       db.close();
     `;
@@ -179,7 +185,10 @@ describe('encryption key fails closed', () => {
       const token = db.db.prepare("PRAGMA table_info(users)").all().find((column) => column.name === 'refresh_token_enc');
       const row = db.db.prepare('SELECT email, country, product, refresh_token_enc FROM users WHERE spotify_id = ?').get('old-fan');
       const event = db.db.prepare('SELECT status FROM save_events WHERE track_id = ?').get('t-old');
-      process.stdout.write('\\n__RESULT__' + JSON.stringify({ notnull: token.notnull, row, event }));
+      const track = db.db.prepare('SELECT track_name FROM saved_tracks WHERE track_id = ?').get('t-old');
+      const columns = db.db.prepare('PRAGMA table_info(saved_tracks)').all().map((column) => column.name);
+      const snapshots = db.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'popularity_snapshots'").get();
+      process.stdout.write('\\n__RESULT__' + JSON.stringify({ notnull: token.notnull, row, event, track, columns, snapshots: snapshots || null }));
       db.db.close();
     `], {
       cwd: ROOT,
@@ -195,6 +204,9 @@ describe('encryption key fails closed', () => {
     assert.equal(payload.row.product, null);
     assert.equal(payload.row.refresh_token_enc, 'iv:data:tag');
     assert.equal(payload.event.status, 'success');
+    assert.equal(payload.track.track_name, 'Old Song');
+    assert.equal(payload.columns.includes('popularity'), false);
+    assert.equal(payload.snapshots, null);
   });
 
   after(() => {
