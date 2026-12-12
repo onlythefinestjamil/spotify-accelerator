@@ -63,7 +63,7 @@ npm run check
 npm audit
 ```
 
-`npm test` is 62 passing tests. They mock `PUT /me/library`, the full authorize-then-save-then-delete path, a short GCM tag, a missing CSRF token, the development-mode 403, shutdown, and the backup copy. `npm run test:coverage` reported 92.43% lines, 77.45% branches, and 87.43% functions, and the script fails below 90% lines. `npm audit` reports 0 vulnerabilities. `npm run check` is `node --check` on the JavaScript files.
+`npm test` is 62 passing tests. They mock `PUT /me/library`, the full authorize-then-save-then-delete path, a short GCM tag, a missing CSRF token, the development-mode 403, shutdown, and the backup copy. `npm run test:coverage` on Node 22 reported 92.43% lines, 77.45% branches, and 87.43% functions, and the script fails below 90% lines. Node 20.20 does not accept `--test-coverage-exclude`, so that version still runs coverage and the same floor, and the report includes the test files. `npm audit` reports 0 vulnerabilities. `npm run check` is `node --check` on the JavaScript files.
 
 Before `npm start`, set `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`) and the Spotify client id and secret. Set `DASHBOARD_TOKEN` to open the dashboard. In production set `REDIRECT_URI_PROD`. Leave `POPULARITY_MONITOR` unset. Set `CONTACT_EMAIL` when the privacy contact is real.
 

@@ -6,13 +6,22 @@ const { spawnSync } = require('child_process');
 
 const MIN_LINES = Number(process.env.COVERAGE_MIN_LINES || 90);
 
-const result = spawnSync(process.execPath, [
-  '--test',
-  '--experimental-test-coverage',
-  '--test-coverage-exclude=test/**',
-  '--test-coverage-exclude=scripts/run-coverage.js',
-  '--test-coverage-exclude=scripts/syntax-check.js',
-], {
+function coverageArgs() {
+  const args = ['--test', '--experimental-test-coverage'];
+  // Node 20.20 still rejects this flag. Node 22 and 24 accept it.
+  const help = spawnSync(process.execPath, ['--help'], { encoding: 'utf8' });
+  const text = `${help.stdout || ''}\n${help.stderr || ''}`;
+  if (text.includes('--test-coverage-exclude')) {
+    args.push(
+      '--test-coverage-exclude=test/**',
+      '--test-coverage-exclude=scripts/run-coverage.js',
+      '--test-coverage-exclude=scripts/syntax-check.js',
+    );
+  }
+  return args;
+}
+
+const result = spawnSync(process.execPath, coverageArgs(), {
   encoding: 'utf8',
   stdio: ['inherit', 'pipe', 'pipe'],
 });
